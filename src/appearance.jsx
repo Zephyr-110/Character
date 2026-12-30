@@ -1,0 +1,52 @@
+import React, { useState } from 'react'
+import { BookOpen, Check, MessageCircle, Minus, Plus } from 'lucide-react'
+import { Dialog } from './dialogs'
+import { IconBtn } from './discover'
+import { palettes, readingSettings, readingStyle, defaultAccent } from './reading.js'
+
+export function Appearance({ settings, portraitColor, character, wallpaper, close, save }) {
+  const [draft, setDraft] = useState(settings)
+  const change = (key, value) => setDraft(old => ({ ...old, [key]:value }))
+  const { layout, theme, background } = draft
+  const size = draft[layout]
+  const novel = layout === 'novel'
+  const current = palettes.find(p => p.id === theme)
+  return <Dialog title="聊天外观" close={close}>
+    <div className="reading-panel" style={readingStyle(draft, portraitColor)}>
+      <div className="layout-switch" role="group" aria-label="阅读模式">
+        <button aria-pressed={!novel} onClick={() => change('layout','bubble')}><MessageCircle size={17}/>气泡模式</button>
+        <button aria-pressed={novel} onClick={() => change('layout','novel')}><BookOpen size={17}/>小说模式</button>
+      </div>
+      <div className={`reading-preview ${novel ? 'novel' : ''} ${wallpaper ? 'has-art' : ''}`} style={wallpaper} aria-label="样式预览">
+        <strong>{character?.name || '角色'}</strong>
+        <p><em>窗外的雨停了。</em> 要去散散步吗？</p>
+        {novel && <strong>我</strong>}
+        <p>好，走河边那条路吧。</p>
+      </div>
+      <div className="reading-row"><h3>主题色</h3><span>{current.name}</span></div>
+      <div className="swatches" role="group" aria-label="主题色">
+        {palettes.map(p => <button key={p.id} aria-label={p.name} title={p.name} aria-pressed={p.id === theme}
+          onClick={() => change('theme',p.id)} style={{ '--swatch':p.color || portraitColor || defaultAccent }}>
+          <span>{p.id === theme && <Check size={16} strokeWidth={3}/>}</span>
+        </button>)}
+      </div>
+      <div className="reading-row"><h3>正文字号</h3>
+        <div className="font-stepper">
+          <IconBtn label="减小字号" disabled={size<=14} onClick={() => change(layout,size-1)}><Minus size={17}/></IconBtn>
+          <output aria-label="当前字号">{size} px</output>
+          <IconBtn label="增大字号" disabled={size>=22} onClick={() => change(layout,size+1)}><Plus size={17}/></IconBtn>
+        </div>
+      </div>
+      {wallpaper && <label className="wall-strength">背景可见度
+        <input type="range" min="0" max="60" step="5" value={background} aria-label="背景可见度" onChange={e => change('background',Number(e.target.value))}/>
+        <output>{background}%</output>
+      </label>}
+      <p className="tip">外观应用于所有对话，两种模式分别记住字号。{theme === 'avatar' && '群聊以首位成员定色，每位发言人保留自己的颜色。'}</p>
+      <div className="actions">
+        <button className="text-btn" onClick={() => setDraft(readingSettings())}>恢复默认</button>
+        <button className="secondary" onClick={close}>取消</button>
+        <button className="primary" onClick={() => save(draft)}>保存外观</button>
+      </div>
+    </div>
+  </Dialog>
+}

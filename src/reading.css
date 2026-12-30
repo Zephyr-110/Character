@@ -1,0 +1,101 @@
+/* A single local accent flows through the current chat, not the rest of the app. */
+.chat-main,.bio,.reading-panel {
+  --tint-panel:color-mix(in srgb,var(--mint) 11%,#14161a);
+  --tint-line:color-mix(in srgb,var(--mint) 29%,#22242a);
+  --tint-wash:color-mix(in srgb,var(--mint) 8%,transparent);
+  --focus-halo:0 0 0 3px var(--tint-wash);
+}
+.chat-main:not(.has-art) { background:radial-gradient(ellipse 85% 62% at 50% -16%,var(--tint-wash),transparent 90%) }
+.chat-main .appearance-trigger { color:var(--mint); border-radius:20px; background:var(--tint-panel); width:auto; padding:0 12px; gap:6px; font-size:13px }
+.chat-main .appearance-trigger:hover { background:var(--tint-line) }
+.chat-main .composer:focus-within { border-color:color-mix(in srgb,var(--mint) 60%,#252831) }
+.chat-main .send { color:#161821 }
+.chat-main .send:hover:not(:disabled,.stop),.reading-panel .primary:hover { background:color-mix(in srgb,var(--mint) 82%,white) }
+.chat-main .send:not(.stop,:disabled) { box-shadow:0 2px 12px var(--tint-wash) }
+.chat-main .send.stop,.chat-main .user-icon,.chat-main .targets [aria-pressed=true],.chat-main .mention-list [aria-selected=true],
+.chat-main .jump-latest:hover,.chat-main .suggestions button:is(:hover,:focus-visible),.bio .tag,.bio .scenario-title small {
+  background:var(--tint-panel); color:var(--mint); border-color:var(--tint-line);
+}
+.chat-main .targets button:hover,.bio .scenario-card:not(:disabled):hover { border-color:var(--tint-line); background:var(--tint-panel) }
+.chat-main .message-buttons button:is(:hover,:focus-visible,.copied),.chat-main .studio-tools button:hover:not(:disabled) { background:var(--tint-wash) }
+.chat-main .scene { background:linear-gradient(110deg,var(--tint-panel),#191b20d9); border-color:var(--tint-line) }
+.chat-main .speaker { color:var(--voice,var(--mint)) }
+.chat-main .bubble { font-size:var(--reading-size) }
+.chat-main:not(.novel) .from-me .bubble { color:#14171e }
+.chat-main:not(.novel) .from-me .bubble em { color:#373a45 }
+.chat-main .novel-only { display:none }
+
+/* Read the same messages as a continuous text, with controls off the page until opened. */
+.novel,.reading-preview.novel { --book-font:'Source Han Serif SC','Songti SC',STSong,'Noto Serif CJK SC','SimSun',serif }
+.novel .message-wrap { max-width:39em; font-size:var(--reading-size) }
+.novel .scene { font-family:var(--book-font); line-height:1.95; font-size:.95em }
+.novel .scene>div { font-family:'Microsoft YaHei UI',sans-serif }
+.novel .chat-intro { padding-block:26px 32px }
+.novel .chat-intro img { width:68px; height:68px }
+.novel .chat-intro h2 { font-family:var(--book-font); letter-spacing:.09em }
+.novel .chat-intro:after { content:''; display:block; margin:18px auto 0; width:52px; height:2px; background:var(--tint-line) }
+.novel .message { display:block; margin-bottom:1.25em }
+.novel .message>img,.novel .message>.user-icon { display:none }
+.novel .message .content { max-width:none; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; column-gap:12px }
+.novel .message .speaker { display:flex; align-items:center; gap:9px; margin:0; font-size:14px; font-weight:600; min-height:34px; line-height:1.5 }
+.novel .speaker:before { content:''; width:5px; height:5px; border-radius:1px; transform:rotate(45deg); background:currentColor; flex:none }
+.novel .speaker:after { content:''; height:1px; background:linear-gradient(90deg,var(--tint-line),transparent); flex:1; margin-left:4px }
+.novel .from-me .speaker { color:#cdcfda }
+.novel .read-actions { display:inline-flex; color:#a6aab4; width:36px; height:34px; border-radius:10px }
+.novel .read-actions[aria-expanded=true] { background:var(--tint-panel); color:var(--mint) }
+.chat-main.novel .message .bubble,.reading-preview.novel p {
+  font-family:var(--book-font); font-size:var(--reading-size); letter-spacing:.025em; line-height:1.95;
+  background:none; color:#e5e4e0; width:auto; padding:0; margin:0; border-radius:0; grid-column:1/-1; backdrop-filter:none;
+}
+.chat-main.novel .message .bubble em,.reading-preview.novel p em,.chat-main.novel .narration .bubble { color:#b3b7c0; font-style:normal }
+.novel .narration .speaker { color:#adb3bd }
+.novel .message-buttons { grid-column:1/-1; justify-content:flex-start; gap:6px; margin-top:9px; flex-wrap:wrap }
+.novel .message:not(.expanded) .message-buttons { display:none }
+.novel .message-buttons .icon-btn { width:34px; height:34px; border-radius:11px; background:#24262b; color:#c0c3ce }
+.novel .suggestions { margin-left:0 }
+.novel .still { width:min(520px,100%) }
+.novel.has-art .messages { background:#0d1015ab }
+.chat-main.has-art .speaker { text-shadow:0 1px 4px #000 }
+
+/* The preview is local draft state; closing the dialog leaves the real chat untouched. */
+.reading-panel .layout-switch { padding:4px; background:#111216; border-radius:14px; display:flex; gap:6px }
+.layout-switch button { flex:1; height:38px; font-size:14px; border-radius:10px; color:#b1b5bf }
+.layout-switch [aria-pressed=true] { color:var(--mint); background:var(--tint-panel) }
+.reading-preview { display:flex; flex-direction:column; gap:6px; padding:16px; border-radius:15px; margin:15px 0 19px; min-height:154px; justify-content:center; background:linear-gradient(150deg,var(--tint-wash),transparent),#101113 }
+.reading-preview strong { font-size:13px; color:var(--mint); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.reading-preview p { font-size:var(--reading-size); font-weight:400; line-height:1.65; padding:8px 12px; color:#efeff4; width:fit-content; background:#26272d; border-radius:4px 13px 13px; margin:0 }
+.reading-preview p em { font-style:normal; color:#b0b3bd }
+.reading-preview:not(.novel) p:last-child { color:#14171e; background:var(--mint); align-self:flex-end; margin-top:4px; border-radius:13px 4px 13px 13px }
+.reading-preview.novel strong:nth-of-type(2) { color:#cdcfda; margin-top:3px }
+.reading-preview.novel.has-art { box-shadow:inset 0 0 0 300px #0d1015ab }
+.reading-row,.swatches,.font-stepper { display:flex; align-items:center; justify-content:space-between }
+.reading-row>span { font-size:13px; color:var(--mint) }
+.swatches { margin:10px 0 16px; gap:3px }
+.swatches button { width:42px; height:42px; border-radius:50% }
+.swatches button span { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; background:var(--swatch); color:#14171e }
+.swatches button:first-child span { background:conic-gradient(#f6b58f,#f4a0d3,#b2b1ff,#84d4fd,#9ceac0,#f6df8e,#f6b58f) }
+.swatches button[aria-pressed=true] span { outline:2px solid var(--swatch); outline-offset:3px }
+.swatches button:hover { background:#32343a }
+.font-stepper { gap:6px; background:#121417; border-radius:12px; padding:2px }
+.font-stepper button { border-radius:10px; color:#ced1db }
+.font-stepper output { min-width:51px; font-size:14px; text-align:center; font-variant-numeric:tabular-nums }
+.reading-panel .wall-strength { display:flex; align-items:center; flex-wrap:nowrap; margin:13px 0; gap:12px; white-space:nowrap }
+.reading-panel .wall-strength input { flex:1; accent-color:var(--mint); padding:0; min-width:0 }
+.reading-panel .wall-strength output { width:40px; text-align:right }
+.reading-panel .tip { margin-top:14px; font-size:13px; color:#adb0b9 }
+.reading-panel .actions { margin-inline:0; padding-inline:0 }
+.reading-panel .actions .text-btn { margin-right:auto; padding-inline:3px; white-space:nowrap }
+.reading-panel .primary { color:#161821 }
+@media(max-width:780px) {
+  .chat-main .appearance-trigger { width:36px; height:36px; padding:0; border-radius:50%; flex:none }
+  .appearance-trigger span { display:none }
+  .novel .message-wrap { padding-inline:4px }
+}
+@media(max-width:380px) {
+  .chat-head .chat-name { gap:6px }
+  .chat-name img,.chat-name .cluster { --size:30px; width:30px; height:30px }
+  .chat-head .icon-btn { width:33px; height:34px; flex:none }
+  .reading-panel .actions { gap:6px }
+  .reading-panel .actions button { font-size:13px; padding-inline:10px }
+  .reading-preview { padding:12px }
+}

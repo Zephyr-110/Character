@@ -1,0 +1,87 @@
+.pref-section { border:1px solid #33363c; padding:14px; border-radius:14px; background:#17181c }
+.pref-section summary { display:flex; align-items:center; gap:8px; cursor:pointer; font-size:14px; color:var(--mint); font-weight:600; padding:12px; margin:-12px }
+.pref-section summary::-webkit-details-marker { display:none }
+.pref-section summary span { flex:none }
+.pref-section summary small { margin-left:auto; text-align:right; color:#b8c2c8; font-weight:400; line-height:1.6 }
+.pref-section[open] summary svg { transform:rotate(180deg) }
+.pref-section label { margin-top:13px }
+.dialog-panel .toggle { display:flex; align-items:center; gap:8px; line-height:1.55; padding-block:2px; cursor:pointer }
+.dialog-panel input[type=checkbox] { flex:none; height:16px; width:16px; accent-color:var(--mint) }
+.dialog-panel .actions { position:sticky; bottom:-1px; z-index:3; margin:8px -8px -8px; padding:14px 8px 10px; background:#1b1c20; box-shadow:0 -10px 16px -10px #101113 }
+.dialog-panel select { min-width:0; max-width:100%; text-overflow:ellipsis }
+.open-tools { display:none }
+.tool-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
+.tool-grid button { flex-direction:column; border-radius:15px; min-height:79px; font-size:13px; color:#e1e4ea; background:#25282e }
+.tool-note { margin-top:15px; color:#afb5bf; font-size:12px; line-height:1.7; text-align:center }
+.tool-grid svg { width:21px; height:21px; color:var(--mint) }
+.tool-grid button:is(:hover,:focus-visible) { background:#263a36 }
+.studio-tools { display:flex; flex-wrap:nowrap; gap:4px; overflow:auto; scrollbar-width:thin; padding:0 0 8px }
+.studio-tools button { padding:7px 10px; color:#b5bcc7; border-radius:9px; white-space:nowrap; font-size:13px; gap:6px }
+.studio-tools button:hover:not(:disabled) { background:#253532; color:var(--mint) }
+.studio-tools button:first-child { color:var(--mint) }
+.chat-main.has-art,.reading-preview.has-art { background:linear-gradient(rgb(14 16 19 / max(65%,var(--wall-shade))),rgb(14 16 19 / var(--wall-shade)) 54%,rgb(14 16 19 / max(92%,var(--wall-shade)))),var(--wall) center/cover no-repeat }
+.chat-main.has-art .chat-head,.chat-main.has-art .compose-wrap { backdrop-filter:blur(9px) }
+.chat-main.has-art .studio-tools button { text-shadow:0 2px 3px #000; color:#f0f3fa }
+.chat-main.has-art .chat-intro p,.chat-main.has-art .scene { color:#d9dbe1 }
+.chat-main.has-art .bubble { backdrop-filter:blur(12px) }
+.room.immersive .bio,.app:has(.immersive) .sidebar,.immersive .info-toggle,.immersive .suggestions { display:none }
+.immersive .message-wrap,.immersive .compose-wrap { width:min(calc(100% - 36px),900px) }
+
+.immersive .message:not(.from-me) .bubble { background:#12151ae6 }
+.studio-stack { display:grid; gap:13px; min-width:0; grid-template-columns:minmax(0,1fr); padding:0; margin:0; border:0 }
+.studio-stack .tip { margin:0; font-size:13px }
+.studio-tabs { display:flex; gap:4px; background:#101115; padding:4px; border-radius:13px; margin-bottom:18px }
+.studio-tabs button { flex:1; height:38px; border-radius:10px; font-size:14px; color:#b7bac5 }
+.studio-tabs [aria-pressed=true] { color:var(--mint); background:#233732 }
+.append-row,.entry,.summary-head,.row-tools,.paint-actions,.reference-row,.running { display:flex; align-items:center; gap:6px }
+.summary-head,.paint-actions { justify-content:space-between; font-size:13px; color:#a9acb5 }
+.summary-head button,.dialog-panel [aria-pressed=true],.append-row button { color:var(--mint) }
+.entry .row-tools { gap:0 }
+.entry textarea { font-size:14px; min-height:62px }
+.bond { display:grid; grid-template-columns:minmax(0,1fr); gap:9px; border-radius:13px; padding:12px; background:#23262b }
+.dialog-panel .bond-range { display:flex; gap:14px; align-items:center; white-space:nowrap; font-size:13px; color:#c6c9d4 }
+.bond-range input[type=range] { padding:0; accent-color:var(--mint) }
+.running { color:var(--mint); font-size:13px; padding:12px 0 }
+.running button { margin-left:auto; color:white }
+.paint-actions select { width:auto; max-width:50%; padding:6px 12px; font-size:13px }
+.paint-actions,.reference-row { flex-wrap:wrap }
+.reference-row button,.reference-row .upload { display:flex; border-radius:18px; font-size:13px; padding:6px 10px; background:#292c33; color:#cbd0d9; margin:0; border:1px solid transparent; overflow-wrap:anywhere }
+.reference-row button[aria-pressed=true] { border-color:#4d9381; background:#1e3831 }
+.reference-row img { width:25px; height:25px; border-radius:50% }
+.still { display:block; width:min(420px,90%); margin:0 auto 22px }
+.still img,.art-preview { width:100%; height:auto; max-height:55vh; object-fit:contain; border-radius:13px; background:#131418 }
+.album-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+.album-grid button { position:relative; aspect-ratio:1.25; overflow:hidden; border-radius:12px }
+.album-grid img { width:100%; height:100%; position:absolute; inset:0 }
+.album-grid svg { position:absolute; top:10px; right:10px; color:#ff97a8 }
+.message-buttons { flex-wrap:wrap }
+.message .content { min-width:115px }
+.message .bubble { width:fit-content; max-width:100% }
+.from-me .bubble { margin-left:auto }
+.chat-intro small { color:var(--mint); font-size:12px }
+.chat-main .compose-wrap { flex:none; min-width:0 }
+@media(max-width:780px){
+  .studio-tools { display:none }
+  .open-tools { display:inline-flex; flex:none; width:38px; height:38px; background:#303338; color:#e4e8ec; border:1px solid #40434a; border-radius:13px }
+  .composer { padding:8px; gap:9px; border-radius:19px }
+  .composer textarea { font-size:16px }
+  .chat-foot { margin:7px 3px 0; min-height:22px }
+}
+@media(max-width:600px){
+  .studio-tabs button { font-size:13px }
+  .studio-tabs button svg { width:14px }
+  .dialog-panel .paint-actions button { padding:4px; font-size:13px }
+  .entry .row-tools { flex-direction:column }
+  .chat-head .chat-name { flex:1 }
+  .message-buttons button { width:32px; height:32px }
+  .compose-wrap .targets { scrollbar-width:none }
+}
+@media(max-height:580px){
+  .chat-head { height:45px }
+  .chat-intro { display:none }
+  .studio-tools,.targets { padding-bottom:4px }
+  .composer textarea { max-height:62px }
+  .compose-wrap { padding-block:4px }
+}
+.startup { max-width:480px; margin:auto; padding:24px; height:100dvh }
+.startup a.primary { display:inline-flex; align-items:center; text-decoration:none }

@@ -1,0 +1,152 @@
+import { post,streamText,storePicture } from './storage.js'
+
+export const narrator={id:'narrator',name:'旁白'}
+export function storyOf(t) {
+  return {summary:'',through:0,notes:[],world:'',scene:'',relations:[],...t.story}
+}
+
+// Journal positions count messages. A manual edit can be newer than the
+// messages covered by the current summary.
+function storyAt(thread,before) {
+  const story=storyOf(thread)
+  if (before>=thread.messages.length) return story
+  const summaryAt=story.summaryAt ?? (story.through || thread.messages.length)
+  if (Math.max(story.through,summaryAt)>before) {
+    story.summary=''; story.through=0; story.summaryAt=0
+  }
+  story.notes=story.notes.filter(n=>n.at<=before)
+  story.relations=story.relations.filter(r=>r.at<=before)
+  if ((story.sceneAt ?? thread.messages.length)>before) { story.scene=''; story.sceneAt=0 }
+  return story
+}
+
+export function branchThread(thread,at) {
+  const before=at+1
+  const story=storyAt(thread,before)
+  return {id:crypto.randomUUID(),time:Date.now(),group:thread.group,owner:thread.owner,story,
+    branch:`分支 · 第 ${before} 条`,messages:thread.messages.slice(0,before)}
+}
+
+const short=(s,n)=>typeof s==='string'?s.trim().slice(0,n):''
+const parse=s=>{
+  try {return JSON.parse(s.slice(s.indexOf('{'),s.lastIndexOf('}')+1))}
+  catch {throw Error('模型返回的格式不完整，请重试。')}
+}
+const lines=(messages,name)=>messages.map(m=>`${m.role==='user'?'用户':m.speaker || name}：${m.content}`).join('\n')
+const task=(provider,task,source,signal,update)=>{
+  if(!provider) throw Error('请先在个人设置中配置文本模型。')
+  return streamText({provider,task,source},signal,update)
+}
+
+export function compressionRange(story,messages,settings,manual=false) {
+  const pending=messages.length-story.through
+  if (!manual && (!settings.autoMemory || pending < Math.max(settings.threshold||24,settings.memory+4))) return null
+  const end=messages.length-(manual?1:settings.memory)
+  if (end <= story.through) return null
+  // Never split a message or mark unseen material as summarized.
+  let stop=story.through, budget=32000
+  while(stop<end && budget>=messages[stop].content.length+60) budget-=messages[stop++].content.length+60
+  return stop>story.through ? [story.through,stop] : null
+}
+
+export async function compress(story,range,messages,c,data,signal) {
+  const [from,to]=range
+  const at=Math.max(to,story.summary ? story.summaryAt ?? (story.through || messages.length) : 0)
+  const known=story.relations.filter(r=>r.at<=to)
+  const source=`上次摘要：${story.summary}\n已知关系：${JSON.stringify(known)}\n新片段：\n${lines(messages.slice(from,to),c.name)}`
+  const report=parse(await task(data.memoryProvider || data.provider,'memory',source,signal))
+  const summary=short(report.summary,1600)
+  if(!summary) throw Error('摘要为空，已保留之前的记忆。')
+  const notes=[...story.notes], relations=[...story.relations]
+  for(const fact of Array.isArray(report.facts)?report.facts.slice(0,6):[]) {
+    const text=short(fact,240)
+    if(text && !notes.some(n=>n.text===text)) notes.push({id:crypto.randomUUID(),text,at})
+  }
+  for(const item of Array.isArray(report.relations)?report.relations.slice(0,8):[]) {
+    const pair=short(item?.pair,65), state=short(item?.state,160)
+    if (!pair || !state) continue
+    const index=relations.findIndex(r=>r.pair===pair)
+    if(relations[index]?.locked || relations[index]?.at>to) continue
+    const value={pair,state,at,affinity:Math.round(Math.min(100,Math.max(0,Number(item.affinity??50)||0)))}
+    if(index>=0) relations[index]=value
+    else if(relations.length<12) relations.push(value)
+  }
+  return {...story,summary,summaryAt:at,through:to,notes,relations}
+}
+
+function terms(text) {
+  const s=text.toLowerCase()
+  return new Set([...(s.match(/[a-z0-9]{2,}/g)||[]),...Array.from(s.matchAll(/(?=([\p{Script=Han}]{2}))/gu),m=>m[1])])
+}
+export function rank(notes,query,scores,limit=5) {
+  const keys=terms(query)
+  return notes.map((note,i)=>({note,score:scores?.[i] ?? [...terms(note.text)].filter(k=>keys.has(k)).length,i}))
+    .sort((a,b)=>b.score-a.score || b.note.at-a.note.at || b.i-a.i).slice(0,limit).map(it=>it.note)
+}
+
+export async function recall(story,messages,data,signal,warn) {
+  const query=messages.slice(-3).map(m=>m.content).join(' ').slice(-1000)
+  const candidates=story.notes.filter(n=>!n.locked)
+  const preselected=rank(candidates,query,undefined,64)
+  let selected=preselected.slice(0,5)
+  if(data.vectorProvider && candidates.length>5 && query.trim()) {
+    try {
+      const {scores}=await post('vectors',{provider:data.vectorProvider,inputs:[query,...preselected.map(n=>n.text)]},signal)
+      selected=rank(preselected,query,scores)
+    } catch(e) {
+      if(signal.aborted) throw e
+      warn('向量检索失败，已切换到本地关键词检索。')
+    }
+  }
+  const facts=[...story.notes.filter(n=>n.locked),...selected].map(n=>n.text)
+  return [story.world && `世界书：${story.world}`,story.scene && `当前场景：${story.scene}`,
+    story.summary && `前情提要：${story.summary}`,facts.length && `相关记忆：${facts.join('；')}`,
+    story.relations.length && `人物关系：${story.relations.map(r=>`${r.pair}：${r.state}，好感${r.affinity}/100`).join('；')}`]
+    .filter(Boolean).join('\n').slice(0,18000)
+}
+
+export async function direct(c,messages,context,data,signal) {
+  const source=`可供选择的群成员：${c.members.map(m=>m.name+'（'+m.subtitle+'）').join('、')}\n${context}\n${lines(messages.slice(-8),c.name).slice(-8000)}`
+  const result=parse(await task(data.provider,'director',source,signal))
+  const picks=Array.isArray(result.speakers) ? [...new Set(result.speakers)].map(n=>c.members.find(m=>m.name===n)).filter(Boolean).slice(0,2) : []
+  if (!picks.length) throw Error('没有选出发言者，请切回全员或点名。')
+  return picks
+}
+export function narrate(c,messages,context,data,signal,update) {
+  return task(data.provider,'narration',`${context}\n${lines(messages.slice(-10),c.name).slice(-12000)}`,signal,update)
+}
+
+export function changeOfScene(messages) {
+  return /次日|翌日|第二天|转眼间|数日后|几天后|夜幕降临|天亮了|镜头切换|场景切换|来到(?:了)?|抵达(?:了)?|走进(?:了)?|推开.{0,8}门/.test(messages.map(m=>m.content).join(' '))
+}
+export function scenePrompt(thread,c,at,data) {
+  const cast=c.members || [c]
+  const story=storyAt(thread,at+1)
+  return [`${data.artStyle || '日系动画，细腻光影，电影感构图'}。用单幅插画描绘最后一幕，不要文字或字幕。`,
+    `可出场角色：${cast.map(m=>`${m.name}（${m.appearance || m.subtitle}）`).join('、')}`,
+    thread.group?.scene,story.scene,lines(thread.messages.slice(Math.max(0,at-5),at+1),c.name).slice(-1800)].filter(Boolean).join('\n')
+}
+export const refine=(data,prompt,signal)=>task(data.promptProvider||data.provider,'prompt',prompt,signal)
+
+async function reference(src,signal) {
+  if (src.startsWith('data:image/')) return src.split(',')[1]
+  if (!src.startsWith('/portraits/')) throw Error('参考图无效。')
+  const r=await fetch(src,{signal})
+  if(!r.ok) throw Error('无法加载参考图。')
+  const blob=await r.blob()
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader()
+    reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
+}
+export async function generate({data,thread,at,prompt,size='1536x1024',cast=[],extra},signal) {
+  if(!data.imageProvider) throw Error('请先在个人设置中添加绘图接口。')
+  const refs=await Promise.all([...cast.map(m=>m.image),...(extra?[extra]:[])].map(src=>reference(src,signal)))
+  const direction=cast.length?`\n按参考图顺序保持这些角色的外观：${cast.map(m=>m.name).join('、')}。`:''
+  const {image}=await post('image',{provider:data.imageProvider,prompt:prompt+direction,size,refs},signal)
+  signal.throwIfAborted()
+  const picture={id:crypto.randomUUID(),image,prompt,size,at,time:Date.now(),thread:thread.id,owner:thread.owner || thread.id}
+  await storePicture(picture)
+  return picture
+}
