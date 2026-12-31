@@ -78,6 +78,10 @@ test('uninitialized site is locked: only the sign-in shell is public; no online 
   assert.match((await send('/')).text, /Echo · 角色聊天/)
   assert.equal((await send('/', { method: 'HEAD' })).text, '')
   assert.equal((await send('/owner.css')).status, 200)
+  assert.equal((await send('/login-art/mio.webp')).status, 200)
+  for (const path of ['/login-art/../portraits/mio.webp', '/login-art/missing.webp', '/login-art/mio.png']) {
+    assert.notEqual((await send(path)).status, 200, path)
+  }
   assert.equal((await send('/api/session')).json().configured, false)
   assert.equal((await send('/api/login', { body: credentials() })).status, 503)
   assert.equal((await send('/api/register', { body: { code: 'ECHO-AAAA-BBBB-CCCC', username: 'alice', password: 'password123' } })).status, 503)

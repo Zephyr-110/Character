@@ -111,7 +111,9 @@ export async function createEchoServer({directory=join(root,'.echo-local'), publ
       }
       // Only the sign-in shell is public. Never forward anonymous requests to
       // the SPA, Vite, provider management or any metered operation.
-      const loginAsset=['/owner.js','/owner.css','/echo.svg'].includes(path)
+      // Login art is a small set of low-res public thumbnails; full portraits
+      // under /portraits stay behind the session check.
+      const loginAsset=['/owner.js','/owner.css','/echo.svg'].includes(path) || /^\/login-art\/[a-z0-9-]+\.webp$/.test(path)
       const home=path==='/' || path==='/index.html'
       const signedIn=!loginAsset && await auth.session(req,res)
       if (!signedIn && !((get || head) && (loginAsset || home))) {

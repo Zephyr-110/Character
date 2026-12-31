@@ -3,111 +3,318 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
-  <meta name="theme-color" content="#0b1020"/>
+  <meta name="theme-color" content="#06081a"/>
   <title>登录 · Echo · 角色聊天</title>
   <link rel="icon" href="/echo.svg"/>
+  <link rel="preload" as="image" href="/login-art/mio.webp"/>
   <link rel="stylesheet" href="/owner.css"/>
   <script defer src="/owner.js"></script>
 </head>
 <body>
-  <canvas id="sky" aria-hidden="true"></canvas>
-  <div class="page-shell">
-    <aside class="intro-panel" aria-label="Echo 工作台信息">
-      <div class="intro-topline">
-        <div class="brand brand-intro"><img src="/echo.svg" alt="" width="38" height="38"/><span>Echo</span></div>
-        <span class="secure-badge"><i aria-hidden="true"></i> PRIVATE SPACE</span>
-      </div>
+  <div class="aurora" aria-hidden="true"></div>
+  <div class="gallery" aria-hidden="true">
+    <div class="gallery-shift">
+      <div id="gallery" class="gallery-tilt"></div>
+    </div>
+  </div>
+  <div class="veil" aria-hidden="true"></div>
 
-      <div class="workspace-mark" aria-hidden="true">
-        <div class="workspace-grid"></div>
-        <div class="orbit orbit-one"></div>
-        <div class="orbit orbit-two"></div>
-        <div class="orbit orbit-three"></div>
-        <div class="orbit-core"><img src="/echo.svg" alt=""/></div>
-        <span class="signal-dot dot-one"></span>
-        <span class="signal-dot dot-two"></span>
-        <span class="signal-dot dot-three"></span>
-        <span class="mark-label mark-label-top">ECHO / 01</span>
-        <span class="mark-label mark-label-bottom">PERSONAL WORKSPACE</span>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/echo.svg" alt="" width="32" height="32"/>
+        <span>Echo</span>
       </div>
+      <span class="radio-pill">
+        <span class="signal" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>午夜电台</span>
+      </span>
+    </header>
 
-      <div class="system-panel" aria-label="工作台状态">
-        <div class="system-row"><span>SPACE</span><strong>PRIVATE</strong></div>
-        <div class="system-row"><span>SESSION</span><strong>READY</strong></div>
-        <div class="system-row"><span>STORAGE</span><strong>LOCAL</strong></div>
-      </div>
-      <p class="intro-footer">Echo · 角色聊天工作台</p>
-    </aside>
-
-    <main class="auth-card">
-      <header>
-        <div class="card-topline">
-          <div class="brand brand-card"><img src="/echo.svg" alt="" width="30" height="30"/><span>Echo</span></div>
-          <span class="card-kicker">ACCESS</span>
+    <section class="hero" aria-label="Echo 简介">
+      <p class="eyebrow"><i aria-hidden="true"></i>角色聊天工作台 · 33 位角色正在等你</p>
+      <p class="headline">
+        <span class="line"><span>今晚，</span></span>
+        <span class="line"><span>想和<em>谁</em>聊聊？</span></span>
+      </p>
+      <div class="quote" id="quote" title="点击切换角色台词">
+        <img id="quote-avatar" src="/login-art/mio.webp" alt="" width="44" height="44"/>
+        <div class="quote-body">
+          <span id="quote-name" class="quote-name">星野澪 · 深夜电台的温柔主播</span>
+          <p class="quote-line"><span id="quote-text">睡不着的话，要不要和我聊聊？</span><i class="caret" aria-hidden="true"></i></p>
         </div>
-        <svg viewBox="0 0 400 94" aria-hidden="true" fill="none">
-          <path d="M0 60Q72 38 126 60T260 60T400 60" stroke="#94d8f2" opacity=".23"/>
-          <path d="M0 50Q92 82 184 49T400 50" stroke="#cdabff" opacity=".32"/>
-          <g stroke="currentColor" stroke-width="4" stroke-linecap="round">
-            <path d="M132 51v6m10-12v18m10-26v34m10-23v12m10-24v36m10-47v58m10-41v24m10-36v48m10-40v32m10-53v74m10-54v34m10-23v12m10-18v24m10-22v20m10-14v8"/>
-          </g>
-          <path fill="#ffe7ad" d="M320 10q-1 10-8 10 7 0 8 10 0-10 8-10-8 0-8-10M80 19q0 7-6 7 6 0 6 7 0-7 6-7-6 0-6-7"/>
-        </svg>
-      </header>
+      </div>
+      <ul class="trust">
+        <li title="仅限站主与受邀好友，不开放公开注册">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5 16 5v4.5c0 3.7-2.5 6.8-6 8-3.5-1.2-6-4.3-6-8V5l6-2.5Z"/><path d="m7.6 10.1 1.7 1.7 3.3-3.5"/></svg>
+          私密邀请制
+        </li>
+        <li title="对话记录、角色设定与手册各自留存本地">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 17 6.8 10 10.6 3 6.8 10 3Z"/><path d="m3 10.4 7 3.8 7-3.8"/><path d="m3 13.8 7 3.7 7-3.7"/></svg>
+          账号数据独立
+        </li>
+        <li title="模型 API Key 按账号独立加密，互不可见">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.2" y="9" width="11.6" height="8" rx="2.2"/><path d="M7 9V6.6a3 3 0 0 1 6 0V9"/></svg>
+          密钥加密隔离
+        </li>
+      </ul>
+    </section>
 
-      <section>
-        <div class="section-meta">
-          <p class="eyebrow">ACCOUNT ACCESS</p>
-          <span id="status-chip" class="status-chip"><i aria-hidden="true"></i><span id="status-label">连接中</span></span>
+    <div class="panel-wrap" id="panel-wrap">
+    <main class="panel" id="panel">
+      <span class="panel-aura" aria-hidden="true"></span>
+      <span class="panel-rim" aria-hidden="true"></span>
+
+      <div class="panel-top">
+        <div class="mark-group">
+          <span class="mark" id="mark" aria-hidden="true">
+            <svg class="mark-eq" viewBox="0 0 56 36" fill="none">
+              <rect class="bar" x="6" y="13" width="4" height="10" rx="2"/>
+              <rect class="bar" x="14" y="8" width="4" height="20" rx="2"/>
+              <rect class="bar" x="22" y="4" width="4" height="28" rx="2"/>
+              <rect class="bar" x="30" y="9" width="4" height="18" rx="2"/>
+              <rect class="bar" x="38" y="6" width="4" height="24" rx="2"/>
+              <rect class="bar" x="46" y="12" width="4" height="12" rx="2"/>
+            </svg>
+          </span>
+          <span class="panel-kicker">
+            <strong>ECHO ACCESS</strong>
+            <small>私密电台频段</small>
+          </span>
         </div>
-        <h1 id="heading">欢迎回到 Echo</h1>
-        <p id="message" role="status" aria-live="polite">正在检查站点状态…</p>
-        <noscript>请启用 JavaScript 并刷新页面。</noscript>
+        <span id="status-chip" class="status-chip">
+          <i aria-hidden="true"></i>
+          <span id="status-label">连接中</span>
+        </span>
+      </div>
 
-        <div id="tabs" class="tabs" role="tablist" aria-label="登录方式" hidden>
+      <div class="auth-body">
+        <h1 id="heading">欢迎回来</h1>
+        <p id="message" class="auth-sub" role="status" aria-live="polite">正在检查站点状态…</p>
+        <noscript><p class="error">请启用 JavaScript 并刷新页面。</p></noscript>
+
+        <div id="tabs" class="tabs" role="tablist" aria-label="访问方式" data-active="login" hidden>
+          <span class="tab-slider" aria-hidden="true"></span>
           <button type="button" id="tab-login" role="tab" aria-selected="true" aria-controls="login-form">账号登录</button>
           <button type="button" id="tab-register" role="tab" aria-selected="false" aria-controls="register-form">邀请码注册</button>
         </div>
 
-        <form id="login-form" hidden method="post">
-          <label for="username">账号</label>
-          <input id="username" name="username" required maxlength="24" autocomplete="username" placeholder="站主填 admin，受邀成员填用户名"/>
-          <label for="password">登录密码</label>
-          <div class="password">
-            <input type="password" id="password" name="password" required maxlength="256" autocomplete="current-password" placeholder="输入登录密码"/>
-            <button type="button" class="toggle-vis" data-for="password" aria-label="显示密码">显示</button>
+        <form id="login-form" hidden method="post" novalidate>
+          <div class="field">
+            <div class="field-head">
+              <label for="username">账号</label>
+              <span class="field-hint">站主填 admin</span>
+            </div>
+            <div class="input-box">
+              <svg class="input-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10" cy="6.8" r="3.2"/>
+                <path d="M4.2 16.5c.8-2.8 3-4.3 5.8-4.3s5 1.5 5.8 4.3"/>
+              </svg>
+              <input id="username" name="username" required maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="用户名或 admin"/>
+            </div>
           </div>
-          <label class="check"><input type="checkbox" id="login-remember" name="remember"/><span>记住此设备 <small>· 14 天内免重复登录</small></span></label>
+
+          <div class="field">
+            <div class="field-head">
+              <span class="label-pair">
+                <label for="password">登录密码</label>
+                <span id="login-caps" class="caps-hint" hidden>大写已开</span>
+              </span>
+              <button type="button" id="forgot-toggle" class="link-btn" aria-expanded="false" aria-controls="help-drawer">忘记密码？</button>
+            </div>
+            <div class="input-box password">
+              <svg class="input-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4.2" y="9" width="11.6" height="7.8" rx="2.2"/>
+                <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+              </svg>
+              <input type="password" id="password" name="password" required maxlength="256" autocomplete="current-password" placeholder="输入登录密码"/>
+              <button type="button" class="toggle-vis" data-for="password" aria-label="显示密码" aria-pressed="false">
+                <svg class="icon-eye" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.2 10s2.9-5 7.8-5 7.8 5 7.8 5-2.9 5-7.8 5-7.8-5-7.8-5Z"/>
+                  <circle cx="10" cy="10" r="2.4"/>
+                </svg>
+                <svg class="icon-eye-off" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8.3 5.2A7.8 7.8 0 0 1 10 5c4.9 0 7.8 5 7.8 5a13.4 13.4 0 0 1-2.5 3"/>
+                  <path d="M12.2 12.2a2.4 2.4 0 0 1-3.4-3.4"/>
+                  <path d="M5.4 6.7A13 13 0 0 0 2.2 10s2.9 5 7.8 5c1 0 1.9-.2 2.8-.6"/>
+                  <path d="m3 3 14 14"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <label class="check" title="不勾选时默认保持登录 12 小时">
+            <input type="checkbox" id="login-remember" name="remember"/>
+            <span class="check-box" aria-hidden="true">
+              <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m2.8 7.3 2.8 2.8 5.6-6"/>
+              </svg>
+            </span>
+            <span class="check-text">记住此设备</span>
+            <em class="check-tag">14 天免登</em>
+          </label>
+
           <p id="login-error" class="error" role="alert" aria-live="assertive"></p>
-          <button type="submit" class="primary">登录 Echo <span aria-hidden="true">→</span></button>
-          <details>
-            <summary>忘记密码？</summary>
-            <p><strong>站主</strong>请在服务器项目目录运行 <code>npm run owner:reset</code> 重置密码；<strong>受邀成员</strong>请联系站主在后台重置临时密码。</p>
-          </details>
-        </form>
 
-        <form id="register-form" hidden method="post">
-          <label for="invite-code">站主邀请码</label>
-          <input id="invite-code" name="code" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="例如 ECHO-XXXX-XXXX-XXXX"/>
-          <label for="reg-username">设置用户名</label>
-          <input id="reg-username" name="username" required minlength="3" maxlength="24" autocomplete="username" spellcheck="false" placeholder="3–24 位字母、数字、下划线或短横线"/>
-          <label for="reg-password">设置密码</label>
-          <div class="password">
-            <input type="password" id="reg-password" name="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="8–128 位字符"/>
-            <button type="button" class="toggle-vis" data-for="reg-password" aria-label="显示密码">显示</button>
+          <button type="submit" class="primary">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-label">登录 Echo</span>
+            <span class="btn-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <div id="help-drawer" class="help-body" hidden>
+            <p><strong>站主</strong>请在项目目录终端执行以下命令重置密码：</p>
+            <div class="cmd-row">
+              <code>npm run owner:reset</code>
+              <button type="button" class="copy-cmd" data-copy="npm run owner:reset">复制</button>
+            </div>
+            <p><strong>受邀成员</strong>请联系站主在「个人设置 → 邀请管理」中重置临时密码。</p>
           </div>
-          <label for="reg-confirm">确认密码</label>
-          <input type="password" id="reg-confirm" name="confirm" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="再次输入密码"/>
-          <label class="check"><input type="checkbox" id="reg-remember" name="remember" checked/><span>记住此设备 <small>· 14 天内免重复登录</small></span></label>
-          <p class="hint">仅限持有站主发放邀请码的成员加入。登录后需在「个人设置」中填写自己的模型 API Key，各账号数据独立保存。</p>
-          <p id="register-error" class="error" role="alert" aria-live="assertive"></p>
-          <button type="submit" class="primary">注册并进入 Echo <span aria-hidden="true">→</span></button>
         </form>
 
-        <button id="retry" class="primary retry" hidden>重新检查</button>
-        <p class="form-footnote"><span aria-hidden="true">⌁</span> 仅在你信任的设备上登录 Echo</p>
-      </section>
+        <form id="register-form" hidden method="post" novalidate>
+          <div id="invite-banner" class="invite-banner" hidden>
+            <span class="invite-badge-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m5.5 10.4 3 3 6.2-6.5"/>
+              </svg>
+            </span>
+            <div class="invite-banner-text">
+              <strong>已识别站主邀请码</strong>
+              <code id="invite-banner-code"></code>
+            </div>
+            <button type="button" id="invite-edit" class="ghost-btn">更换</button>
+          </div>
+
+          <div id="invite-field" class="field">
+            <div class="field-head">
+              <label for="invite-code">站主邀请码</label>
+              <span id="invite-hint" class="field-hint"></span>
+            </div>
+            <div class="input-box">
+              <svg class="input-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3.2 7.2a1.4 1.4 0 0 1 1.4-1.4h10.8a1.4 1.4 0 0 1 1.4 1.4v1.4a1.6 1.6 0 0 0 0 3.2v1.4a1.4 1.4 0 0 1-1.4 1.4H4.6a1.4 1.4 0 0 1-1.4-1.4v-1.4a1.6 1.6 0 0 0 0-3.2V7.2Z"/>
+                <path d="M8.4 6v8"/>
+              </svg>
+              <input id="invite-code" name="code" required maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ECHO-XXXX-XXXX-XXXX"/>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <label for="reg-username">设置用户名</label>
+              <span id="reg-user-hint" class="field-hint">3–24 位字母、数字、_ 或 -</span>
+            </div>
+            <div class="input-box">
+              <svg class="input-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10" cy="6.8" r="3.2"/>
+                <path d="M4.2 16.5c.8-2.8 3-4.3 5.8-4.3s5 1.5 5.8 4.3"/>
+              </svg>
+              <input id="reg-username" name="username" required minlength="3" maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="以字母或数字开头"/>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <span class="label-pair">
+                <label for="reg-password">设置密码</label>
+                <span id="reg-caps" class="caps-hint" hidden>大写已开</span>
+              </span>
+              <span id="reg-pwd-hint" class="field-hint">8–128 位字符</span>
+            </div>
+            <div class="input-box password">
+              <svg class="input-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4.2" y="9" width="11.6" height="7.8" rx="2.2"/>
+                <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+              </svg>
+              <input type="password" id="reg-password" name="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="至少 8 位登录密码"/>
+              <button type="button" class="toggle-vis" data-for="reg-password" aria-label="显示密码" aria-pressed="false">
+                <svg class="icon-eye" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.2 10s2.9-5 7.8-5 7.8 5 7.8 5-2.9 5-7.8 5-7.8-5-7.8-5Z"/>
+                  <circle cx="10" cy="10" r="2.4"/>
+                </svg>
+                <svg class="icon-eye-off" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8.3 5.2A7.8 7.8 0 0 1 10 5c4.9 0 7.8 5 7.8 5a13.4 13.4 0 0 1-2.5 3"/>
+                  <path d="M12.2 12.2a2.4 2.4 0 0 1-3.4-3.4"/>
+                  <path d="M5.4 6.7A13 13 0 0 0 2.2 10s2.9 5 7.8 5c1 0 1.9-.2 2.8-.6"/>
+                  <path d="m3 3 14 14"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <label for="reg-confirm">确认密码</label>
+              <span id="reg-confirm-hint" class="field-hint"></span>
+            </div>
+            <div class="input-box password">
+              <svg class="input-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 2.6 15.8 5v4.4c0 3.6-2.4 6.6-5.8 7.8-3.4-1.2-5.8-4.2-5.8-7.8V5L10 2.6Z"/>
+                <path d="m7.7 10.1 1.6 1.6 3.1-3.3"/>
+              </svg>
+              <input type="password" id="reg-confirm" name="confirm" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="再次输入密码"/>
+              <button type="button" class="toggle-vis" data-for="reg-confirm" aria-label="显示密码" aria-pressed="false">
+                <svg class="icon-eye" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.2 10s2.9-5 7.8-5 7.8 5 7.8 5-2.9 5-7.8 5-7.8-5-7.8-5Z"/>
+                  <circle cx="10" cy="10" r="2.4"/>
+                </svg>
+                <svg class="icon-eye-off" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8.3 5.2A7.8 7.8 0 0 1 10 5c4.9 0 7.8 5 7.8 5a13.4 13.4 0 0 1-2.5 3"/>
+                  <path d="M12.2 12.2a2.4 2.4 0 0 1-3.4-3.4"/>
+                  <path d="M5.4 6.7A13 13 0 0 0 2.2 10s2.9 5 7.8 5c1 0 1.9-.2 2.8-.6"/>
+                  <path d="m3 3 14 14"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <label class="check">
+            <input type="checkbox" id="reg-remember" name="remember" checked/>
+            <span class="check-box" aria-hidden="true">
+              <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m2.8 7.3 2.8 2.8 5.6-6"/>
+              </svg>
+            </span>
+            <span class="check-text">记住此设备</span>
+            <em class="check-tag">14 天免登</em>
+          </label>
+
+          <p class="hint">登录后可在「个人设置」中填写自己的模型 API Key，各账号数据独立保存。</p>
+          <p id="register-error" class="error" role="alert" aria-live="assertive"></p>
+
+          <button type="submit" class="primary">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-label">注册并进入 Echo</span>
+            <span class="btn-arrow" aria-hidden="true">→</span>
+          </button>
+        </form>
+
+        <div id="setup-panel" class="setup-panel" hidden>
+          <p class="setup-desc">首次启动前，请在服务器项目目录的交互终端运行以下命令设置站主（<code>admin</code>）密码（15–256 位）：</p>
+          <div class="cmd-row">
+            <code>npm run owner:init</code>
+            <button type="button" class="copy-cmd" data-copy="npm run owner:init">复制</button>
+          </div>
+          <p class="setup-note">设置完成后，点击下方按钮即可回到登录入口。</p>
+        </div>
+
+        <button type="button" id="retry" class="primary retry" hidden>
+          <span class="btn-spinner" aria-hidden="true"></span>
+          <span class="btn-label">重新检查</span>
+          <span class="btn-arrow" aria-hidden="true">↻</span>
+        </button>
+
+        <p class="form-footnote">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3.5" y="7.2" width="9" height="6.3" rx="1.8"/>
+            <path d="M5.7 7.2V5.3a2.3 2.3 0 0 1 4.6 0v1.9"/>
+          </svg>
+          <span>仅在受信任设备登录 · 独立加密会话</span>
+        </p>
+      </div>
     </main>
+    </div>
   </div>
 </body>
 </html>
