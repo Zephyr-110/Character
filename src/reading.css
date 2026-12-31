@@ -5,19 +5,53 @@
   --tint-wash:color-mix(in srgb,var(--mint) 8%,transparent);
   --focus-halo:0 0 0 3px var(--tint-wash);
 }
-.chat-main:not(.has-art) { background:radial-gradient(ellipse 85% 62% at 50% -16%,var(--tint-wash),transparent 90%) }
+/* Only the chosen panorama is loaded until the gallery opens. Keep the artwork
+   on the non-scrolling parent, with one shared crop and shade for the preview. */
+[data-scenery="harbor"] { --landscape:url('./scenery/harbor.webp') }
+[data-scenery="aurora"] { --landscape:url('./scenery/aurora.webp') }
+[data-scenery="sakura"] { --landscape:url('./scenery/sakura.webp') }
+.chat-main,.reading-preview { background-color:var(--ink) }
+:is(.chat-main,.reading-preview)[data-scenery] {
+  --shade:var(--wall-shade);
+  background:
+    linear-gradient(#0c10273b,transparent 25% 70%,#080c1dad 94%,#090d1ff5),
+    linear-gradient(rgb(8 12 31 / var(--shade)) 0 0),
+    var(--landscape) 59% 50% / cover no-repeat var(--ink);
+}
+:is(.chat-main,.reading-preview).novel[data-scenery] { --shade:calc(50% + var(--wall-shade) / 2) }
+.chat-main[data-scenery] :is(.chat-intro,.speaker,.suggestions small,.studio-tools button),
+.reading-preview[data-scenery] strong { text-shadow:0 1px 4px #060819,0 0 14px #080a21 }
+.chat-main[data-scenery] .chat-intro { background:radial-gradient(ellipse 46% 49%,#0b102743,transparent) }
+.chat-main[data-scenery] .chat-intro p { color:#e1e4f7 }
+.chat-main[data-scenery] .studio-tools { position:relative; isolation:isolate }
+.chat-main[data-scenery] .studio-tools:before {
+  content:''; position:absolute; inset:0 0 7px; z-index:-1; border-radius:12px; background:#0b102580; pointer-events:none;
+}
+.chat-main[data-scenery] .studio-tools button { color:#e1e4f7 }
+.chat-main[data-scenery] .studio-tools button:first-child { color:var(--mint) }
+.chat-main[data-scenery]:not(.novel) .speaker:not(.novel-only) {
+  width:fit-content; max-width:calc(100% - 41px); padding:3px 8px; border-radius:8px; background:#11162bc9;
+}
+.chat-main[data-scenery]:not(.novel) .message .read-actions { background:#11162b99; color:#eff1ff }
+.chat-main[data-scenery] .suggestions small { background:linear-gradient(90deg,#0c12259e 140px,transparent 250px); border-radius:8px; padding:4px 8px }
+.chat-main[data-scenery] .suggestions button { background:#14192ee6; border-color:color-mix(in srgb,var(--mint) 32%,#1c2543) }
+.chat-main[data-scenery] .suggestions button:focus-visible { background:var(--tint-panel) }
+.chat-main[data-scenery]:not(.novel) .message:not(.from-me) .bubble,.reading-preview[data-scenery]:not(.novel) p:first-of-type {
+  background:#171d34f2; box-shadow:inset 0 0 0 1px #eef1ff1c,0 4px 16px #080b231f;
+}
+.chat-main[data-scenery] .composer { background-color:#171d34f5; border-color:#dae1ff38 }
+.chat-main[data-scenery] .composer:focus-within { border-color:var(--mint) }
+.chat-main[data-scenery] .chat-head { background:#0d112666; border-color:#dbe6ff18 }
+
 .chat-main .appearance-trigger { color:var(--mint); border-radius:20px; background:var(--tint-panel); width:auto; padding:0 12px; gap:6px; font-size:13px }
-.chat-main .appearance-trigger:hover { background:var(--tint-line) }
 .chat-main .composer:focus-within { border-color:color-mix(in srgb,var(--mint) 60%,#252831) }
 .chat-main .send { color:#161821 }
-.chat-main .send:hover:not(:disabled,.stop),.reading-panel .primary:hover { background:color-mix(in srgb,var(--mint) 82%,white) }
 .chat-main .send:not(.stop,:disabled) { box-shadow:0 2px 12px var(--tint-wash) }
 .chat-main .send.stop,.chat-main .user-icon,.chat-main .targets [aria-pressed=true],.chat-main .mention-list [aria-selected=true],
-.chat-main .jump-latest:hover,.chat-main .suggestions button:is(:hover,:focus-visible),.bio .tag,.bio .scenario-title small {
+.chat-main .suggestions button:focus-visible,.bio .tag,.bio .scenario-title small {
   background:var(--tint-panel); color:var(--mint); border-color:var(--tint-line);
 }
-.chat-main .targets button:hover,.bio .scenario-card:not(:disabled):hover { border-color:var(--tint-line); background:var(--tint-panel) }
-.chat-main .message-buttons button:is(:hover,:focus-visible,.copied),.chat-main .studio-tools button:hover:not(:disabled) { background:var(--tint-wash) }
+.chat-main .message-buttons button:is(:focus-visible,.copied) { background:var(--tint-wash) }
 .chat-main .scene { background:linear-gradient(110deg,var(--tint-panel),#191b20d9); border-color:var(--tint-line) }
 .chat-main .speaker { color:var(--voice,var(--mint)) }
 .chat-main .bubble { font-size:var(--reading-size) }
@@ -61,7 +95,7 @@
 .reading-panel .layout-switch { padding:4px; background:#111216; border-radius:14px; display:flex; gap:6px }
 .layout-switch button { flex:1; height:38px; font-size:14px; border-radius:10px; color:#b1b5bf }
 .layout-switch [aria-pressed=true] { color:var(--mint); background:var(--tint-panel) }
-.reading-preview { display:flex; flex-direction:column; gap:6px; padding:16px; border-radius:15px; margin:15px 0 19px; min-height:154px; justify-content:center; background:linear-gradient(150deg,var(--tint-wash),transparent),#101113 }
+.reading-preview { display:flex; flex-direction:column; gap:6px; padding:16px; border-radius:15px; margin:15px 0 19px; min-height:154px; justify-content:center; box-shadow:inset 0 0 0 1px #ffffff14 }
 .reading-preview strong { font-size:13px; color:var(--mint); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .reading-preview p { font-size:var(--reading-size); font-weight:400; line-height:1.65; padding:8px 12px; color:#efeff4; width:fit-content; background:#26272d; border-radius:4px 13px 13px; margin:0 }
 .reading-preview p em { font-style:normal; color:#b0b3bd }
@@ -75,12 +109,19 @@
 .swatches button span { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; background:var(--swatch); color:#14171e }
 .swatches button:first-child span { background:conic-gradient(#f6b58f,#f4a0d3,#b2b1ff,#84d4fd,#9ceac0,#f6df8e,#f6b58f) }
 .swatches button[aria-pressed=true] span { outline:2px solid var(--swatch); outline-offset:3px }
-.swatches button:hover { background:#32343a }
 .font-stepper { gap:6px; background:#121417; border-radius:12px; padding:2px }
 .font-stepper button { border-radius:10px; color:#ced1db }
 .font-stepper output { min-width:51px; font-size:14px; text-align:center; font-variant-numeric:tabular-nums }
+.scenery-options { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:11px 1px 16px }
+.scenery-options button {
+  position:relative; border-radius:12px; height:68px; font-size:13px; font-weight:500; align-items:flex-end; padding-bottom:6px;
+  background:linear-gradient(transparent 32%,#07091ecf),var(--landscape,none) 59% center/cover var(--ink);
+  box-shadow:inset 0 0 0 1px #ffffff29; text-shadow:0 1px 4px #040719;
+}
+.scenery-options button[aria-pressed=true] { color:white; box-shadow:0 0 0 2px var(--panel),0 0 0 4px var(--mint) }
+.scenery-options svg { position:absolute; top:5px; right:5px; padding:2px; border-radius:50%; background:var(--mint); color:#111525 }
 .reading-panel .wall-strength { display:flex; align-items:center; flex-wrap:nowrap; margin:13px 0; gap:12px; white-space:nowrap }
-.reading-panel .wall-strength input { flex:1; accent-color:var(--mint); padding:0; min-width:0 }
+.reading-panel .wall-strength input { height:26px; cursor:pointer; flex:1; accent-color:var(--mint); padding:0; min-width:0 }
 .reading-panel .wall-strength output { width:40px; text-align:right }
 .reading-panel .tip { margin-top:14px; font-size:13px; color:#adb0b9 }
 .reading-panel .actions { margin-inline:0; padding-inline:0 }
@@ -98,4 +139,18 @@
   .reading-panel .actions { gap:6px }
   .reading-panel .actions button { font-size:13px; padding-inline:10px }
   .reading-preview { padding:12px }
+  .scenery-options { gap:8px }
+  .scenery-options button { height:60px }
+}
+
+@media (hover:hover) and (pointer:fine) {
+  .chat-main[data-scenery]:not(.novel) .message .read-actions:hover { background:var(--tint-panel); color:var(--mint) }
+  .chat-main[data-scenery] .suggestions button:hover { background:var(--tint-panel) }
+  .chat-main .appearance-trigger:hover { background:var(--tint-line) }
+  .chat-main .send:hover:not(:disabled,.stop),.reading-panel .primary:enabled:hover { background:color-mix(in srgb,var(--mint) 82%,white) }
+  .chat-main .jump-latest:hover,.chat-main .suggestions button:hover { background:var(--tint-panel); color:var(--mint); border-color:var(--tint-line) }
+  .chat-main .targets button:hover,.bio .scenario-card:not(:disabled):hover { border-color:var(--tint-line); background:var(--tint-panel) }
+  .chat-main .message-buttons button:hover,.chat-main .studio-tools button:hover:not(:disabled) { background:var(--tint-wash) }
+  .swatches button:hover { background:#32343a }
+  .scenery-options button:not([aria-pressed=true]):hover { box-shadow:inset 0 0 0 1px #fff9 }
 }

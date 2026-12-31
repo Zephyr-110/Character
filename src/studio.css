@@ -14,10 +14,9 @@
 .tool-grid button { flex-direction:column; border-radius:15px; min-height:79px; font-size:13px; color:#e1e4ea; background:#25282e }
 .tool-note { margin-top:15px; color:#afb5bf; font-size:12px; line-height:1.7; text-align:center }
 .tool-grid svg { width:21px; height:21px; color:var(--mint) }
-.tool-grid button:is(:hover,:focus-visible) { background:#263a36 }
+.tool-grid button:focus-visible { background:#263a36 }
 .studio-tools { display:flex; flex-wrap:nowrap; gap:4px; overflow:auto; scrollbar-width:thin; padding:0 0 8px }
 .studio-tools button { padding:7px 10px; color:#b5bcc7; border-radius:9px; white-space:nowrap; font-size:13px; gap:6px }
-.studio-tools button:hover:not(:disabled) { background:#253532; color:var(--mint) }
 .studio-tools button:first-child { color:var(--mint) }
 .chat-main.has-art,.reading-preview.has-art { background:linear-gradient(rgb(14 16 19 / max(65%,var(--wall-shade))),rgb(14 16 19 / var(--wall-shade)) 54%,rgb(14 16 19 / max(92%,var(--wall-shade)))),var(--wall) center/cover no-repeat }
 .chat-main.has-art .chat-head,.chat-main.has-art .compose-wrap { backdrop-filter:blur(9px) }
@@ -85,3 +84,8 @@
 }
 .startup { max-width:480px; margin:auto; padding:24px; height:100dvh }
 .startup a.primary { display:inline-flex; align-items:center; text-decoration:none }
+
+@media (hover:hover) and (pointer:fine) {
+  .tool-grid button:hover { background:#263a36 }
+  .studio-tools button:hover:not(:disabled) { background:#253532; color:var(--mint) }
+}

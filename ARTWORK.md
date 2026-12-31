@@ -37,3 +37,11 @@
 | `zhuzhou.webp` | [8339325](https://pixabay.com/illustrations/8339325/) |
 | `chilan.webp` | [8052151](https://pixabay.com/illustrations/8052151/) |
 | `xizhi.webp` | [8335149](https://pixabay.com/illustrations/8335149/) |
+
+## 界面风景
+
+`src/scenery/` 下的星港（`harbor.webp`）、极光（`aurora.webp`）、暮樱（`sakura.webp`）和精选星云（`radio.webp`）为 Echo 原创程序绘制背景，与上表的角色插画分开。风景在构建时作为静态 WebP 打包，浏览器不需要实时绘制或请求外部图源。
+
+## 回灯岛
+
+`src/island/` 中的港口夜景 `harbor.svg` 和迟夏、方砚、白沫的头像 `xia.svg`、`yan.svg`、`mo.svg` 是为这个世界单独绘制的原创矢量插画。

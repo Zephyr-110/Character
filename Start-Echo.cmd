@@ -7,9 +7,16 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-if not exist "dist\index.html" (
-  if not exist "node_modules\vite" call npm ci
-  call npm run build
+if not exist "dist\owner.html" goto build
+if not exist "dist\index.html" goto build
+goto ready
+:build
+if not exist "node_modules\vite" call npm ci
+call npm run build
+if errorlevel 1 goto failed
+:ready
+if not exist ".echo-local\owner.json" (
+  node owner.mjs init
   if errorlevel 1 goto failed
 )
 node launch.mjs

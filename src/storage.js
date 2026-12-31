@@ -1,40 +1,115 @@
+import { api } from './session.js'
 import { roster } from './characters.js'
 import { resolveMentions } from './mentions.js'
 
 const storageKey = 'echo.chat.v1'
+let storageScope = { dbName: 'echo.studio', legacyMigrate: true, defaultNickname: '漫游者' }
 let database
+
+export function configureStorage(user) {
+  const isOwner = !user || user.role === 'owner' || user.id === 'owner'
+  const dbName = isOwner ? 'echo.studio' : `echo.studio.u.${user.id}`
+  const defaultNickname = !isOwner && user?.username ? user.username.slice(0, 24) : '漫游者'
+  if (storageScope.dbName !== dbName && database) {
+    database.then(conn => conn.close()).catch(() => {})
+    database = null
+  }
+  storageScope = { dbName, legacyMigrate: isOwner, defaultNickname }
+}
+
 function db() {
-  if (!database) database = new Promise((resolve,reject)=>{
-    const req=indexedDB.open('echo.studio',1)
-    req.onupgradeneeded=()=>{
-      req.result.createObjectStore('state')
-      const art=req.result.createObjectStore('art',{keyPath:'id'})
-      art.createIndex('thread','thread')
-      art.createIndex('owner','owner')
-    }
-    req.onerror=()=>reject(req.error)
-    req.onsuccess=()=>resolve(req.result)
-  })
+  if (!database) {
+    const targetName = storageScope.dbName
+    database = new Promise((resolve, reject) => {
+      const req = indexedDB.open(targetName, 1)
+      req.onupgradeneeded = () => {
+        req.result.createObjectStore('state')
+        const art = req.result.createObjectStore('art', { keyPath: 'id' })
+        art.createIndex('thread', 'thread')
+        art.createIndex('owner', 'owner')
+      }
+      req.onerror = () => reject(req.error)
+      req.onsuccess = () => resolve(req.result)
+    })
+  }
   return database
 }
-async function transaction(store,mode,operation) {
-  const connection=await db()
-  return new Promise((resolve,reject)=>{
-    const tx=connection.transaction(store,mode)
-    const req=operation(tx.objectStore(Array.isArray(store) ? store[0] : store),tx)
-    tx.oncomplete=()=>resolve(req?.result)
-    tx.onabort=()=>reject(tx.error)
+
+async function transaction(store, mode, operation) {
+  const connection = await db()
+  return new Promise((resolve, reject) => {
+    const tx = connection.transaction(store, mode)
+    const req = operation(tx.objectStore(Array.isArray(store) ? store[0] : store), tx)
+    tx.oncomplete = () => resolve(req?.result)
+    tx.onabort = () => reject(tx.error)
   })
 }
+
 export async function load() {
-  const initial = { custom: [], favorites: [], threads: [], nickname: '漫游者', provider: '', memory: 16 }
-  const saved=await transaction('state','readonly',s=>s.get('current'))
-  if(saved) return {...initial,...saved}
-  const raw=localStorage.getItem(storageKey)
-  const data=raw?{...initial,...JSON.parse(raw)}:initial
-  if (['qwen','openai','relay','deepseek'].includes(data.provider)) data.provider=''
+  const initial = { custom: [], favorites: [], threads: [], nickname: storageScope.defaultNickname, provider: '', memory: 16 }
+  const saved = await transaction('state', 'readonly', s => s.get('current'))
+  if (saved) return { ...initial, ...saved }
+  const raw = storageScope.legacyMigrate ? localStorage.getItem(storageKey) : null
+  const data = raw ? { ...initial, ...JSON.parse(raw) } : initial
+  if (['qwen', 'openai', 'relay', 'deepseek'].includes(data.provider)) data.provider = ''
   // A second tab may have finished migration between the read and this transaction.
-  return saveChanges(data,data)
+  return saveChanges(data, data)
+}
+
+export async function exportLocalBackup() {
+  const [state, art] = await Promise.all([
+    load(),
+    transaction('art', 'readonly', s => s.getAll()),
+  ])
+  return { format: 'echo-backup', version: 1, exportedAt: Date.now(), state, art: art || [] }
+}
+
+export async function importLocalBackup(payload, validModels = null) {
+  const isWrapped = payload?.format === 'echo-backup' && payload.state && typeof payload.state === 'object'
+  const rawState = isWrapped ? payload.state : payload
+  if (!rawState || typeof rawState !== 'object' || !Array.isArray(rawState.threads) || !Array.isArray(rawState.custom)) {
+    throw Error('备份文件格式无效，请选择 Echo 导出的 JSON 备份。')
+  }
+  const initial = { custom: [], favorites: [], threads: [], nickname: storageScope.defaultNickname, provider: '', memory: 16 }
+  const keepModel = (id, purpose) => !validModels ? (id || '') : (validModels.some(m => m.id === id && m.purpose === purpose) ? id : '')
+  const imageProvider = keepModel(rawState.imageProvider, 'image')
+  const nextState = {
+    ...initial,
+    ...rawState,
+    provider: keepModel(rawState.provider, 'text'),
+    memoryProvider: keepModel(rawState.memoryProvider, 'text'),
+    promptProvider: keepModel(rawState.promptProvider, 'text'),
+    imageProvider,
+    vectorProvider: keepModel(rawState.vectorProvider, 'vector'),
+    autoArt: !!imageProvider && !!rawState.autoArt,
+    custom: Array.isArray(rawState.custom) ? rawState.custom : [],
+    favorites: Array.isArray(rawState.favorites) ? rawState.favorites : [],
+    threads: Array.isArray(rawState.threads) ? rawState.threads : [],
+  }
+  const rawArt = isWrapped && Array.isArray(payload.art)
+    ? payload.art.filter(item => item && typeof item.id === 'string' && typeof item.image === 'string')
+    : null
+  const connection = await db()
+  return new Promise((resolve, reject) => {
+    const tx = connection.transaction(rawArt ? ['state', 'art'] : 'state', 'readwrite')
+    const stateStore = tx.objectStore('state')
+    const req = stateStore.get('current')
+    let saved, failure
+    req.onsuccess = () => {
+      try {
+        const revision = (req.result?.revision || 0) + 1
+        saved = { ...nextState, revision }
+        stateStore.put(saved, 'current')
+        if (rawArt) {
+          const artStore = tx.objectStore('art')
+          artStore.clear()
+          for (const item of rawArt) artStore.put(item)
+        }
+      } catch (err) { failure = err; tx.abort() }
+    }
+    tx.oncomplete = () => resolve(saved)
+    tx.onabort = () => reject(failure || tx.error)
+  })
 }
 
 const equal = (a,b) => JSON.stringify(a) === JSON.stringify(b)
@@ -163,14 +238,14 @@ export async function requestChat({ character, nickname, provider, messages, mem
 }
 
 export async function post(endpoint,payload,signal) {
-  const response=await fetch('/api/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal})
+  const response=await api('/api/'+endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal})
   const result=await response.json()
   if(!response.ok) throw Error(result.error || '服务异常，请重试。')
   return result
 }
 
 export async function streamText(payload,signal,update=()=>{}) {
-  const res = await fetch('/api/chat', { method: 'POST', signal,
+  const res = await api('/api/chat', { method: 'POST', signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })

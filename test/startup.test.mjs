@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { probeService, selectService } from '../startup.mjs'
 
 test('the same page title cannot make a legacy API look ready',async()=>{
-  const response=version=>async url=>url.endsWith('/api/models')
+  const response=version=>async url=>url.endsWith('/api/session')
     ? Response.json([],{headers:version?{'X-Echo-API':version}:{}})
     : new Response('<title>Echo · 角色聊天</title>')
   assert.equal(await probeService(4317,response(null)),'legacy')
-  assert.equal(await probeService(4318,response('2')),'ready')
+  assert.equal(await probeService(4317,response('2')),'legacy')
+  assert.equal(await probeService(4318,response('3')),'ready')
   assert.equal(await probeService(4318,async()=>new Response('Other app')),'occupied')
 })
 

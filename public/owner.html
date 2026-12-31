@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+  <meta name="theme-color" content="#101326"/>
+  <title>登录 · Echo · 角色聊天</title>
+  <link rel="icon" href="/echo.svg"/>
+  <link rel="stylesheet" href="/owner.css"/>
+  <script defer src="/owner.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><img src="/echo.svg" alt="" width="38" height="38"/>Echo</div>
+      <svg viewBox="0 0 400 94" aria-hidden="true" fill="none">
+        <path d="M0 60Q72 38 126 60T260 60T400 60" stroke="#94d8f2" opacity=".23"/>
+        <path d="M0 50Q92 82 184 49T400 50" stroke="#cdabff" opacity=".32"/>
+        <g stroke="currentColor" stroke-width="4" stroke-linecap="round">
+          <path d="M132 51v6m10-12v18m10-26v34m10-23v12m10-24v36m10-47v58m10-41v24m10-36v48m10-40v32m10-53v74m10-54v34m10-23v12m10-18v24m10-22v20m10-14v8"/>
+        </g>
+        <path fill="#ffe7ad" d="M320 10q-1 10-8 10 7 0 8 10 0-10 8-10-8 0-8-10M80 19q0 7-6 7 6 0 6 7 0-7 6-7-6 0-6-7"/>
+      </svg>
+    </header>
+    <section>
+      <h1 id="heading">欢迎回到 Echo</h1>
+      <p id="message" role="status">正在检查站点状态…</p>
+      <noscript>请启用 JavaScript 并刷新页面。</noscript>
+
+      <div id="tabs" class="tabs" role="tablist" hidden>
+        <button type="button" id="tab-login" role="tab" aria-selected="true" aria-controls="login-form">账号登录</button>
+        <button type="button" id="tab-register" role="tab" aria-selected="false" aria-controls="register-form">邀请码注册</button>
+      </div>
+
+      <form id="login-form" hidden method="post">
+        <label for="username">账号</label>
+        <input id="username" name="username" required maxlength="24" autocomplete="username" placeholder="站主填 admin，受邀成员填用户名"/>
+        <label for="password">登录密码</label>
+        <div class="password">
+          <input type="password" id="password" name="password" required maxlength="256" autocomplete="current-password" placeholder="输入登录密码"/>
+          <button type="button" class="toggle-vis" data-for="password" aria-label="显示密码">显示</button>
+        </div>
+        <label class="check"><input type="checkbox" id="login-remember" name="remember"/><span>记住此设备（14 天内免重复登录）</span></label>
+        <p id="login-error" class="error" role="alert"></p>
+        <button type="submit" class="primary">登录 Echo <span aria-hidden="true">→</span></button>
+        <details>
+          <summary>忘记密码？</summary>
+          <p><strong>站主</strong>请在服务器项目目录运行 <code>npm run owner:reset</code> 重置密码；<strong>受邀成员</strong>请联系站主在后台重置临时密码。</p>
+        </details>
+      </form>
+
+      <form id="register-form" hidden method="post">
+        <label for="invite-code">站主邀请码</label>
+        <input id="invite-code" name="code" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="例如 ECHO-XXXX-XXXX-XXXX"/>
+        <label for="reg-username">设置用户名</label>
+        <input id="reg-username" name="username" required minlength="3" maxlength="24" autocomplete="username" spellcheck="false" placeholder="3–24 位字母、数字、下划线或短横线"/>
+        <label for="reg-password">设置密码</label>
+        <div class="password">
+          <input type="password" id="reg-password" name="password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="8–128 位字符"/>
+          <button type="button" class="toggle-vis" data-for="reg-password" aria-label="显示密码">显示</button>
+        </div>
+        <label for="reg-confirm">确认密码</label>
+        <input type="password" id="reg-confirm" name="confirm" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="再次输入密码"/>
+        <label class="check"><input type="checkbox" id="reg-remember" name="remember" checked/><span>记住此设备（14 天内免重复登录）</span></label>
+        <p class="hint">仅限持有站主发放邀请码的成员加入。登录后需在「个人设置」中填写自己的模型 API Key，各账号数据独立保存。</p>
+        <p id="register-error" class="error" role="alert"></p>
+        <button type="submit" class="primary">注册并进入 Echo <span aria-hidden="true">→</span></button>
+      </form>
+
+      <button id="retry" class="primary" hidden>重新检查</button>
+    </section>
+  </main>
+</body>
+</html>

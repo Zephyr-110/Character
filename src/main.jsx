@@ -1,23 +1,28 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { roster } from './characters'
 import { newScenario } from './scenarios'
-import { load, saveChanges, newThread, chatProfile } from './storage'
+import { load, saveChanges, newThread, chatProfile, configureStorage } from './storage'
 import { branchThread } from './story'
-import { Sidebar, MobileNav, Discover } from './discover'
-import { Dialog, RolePreview, Editor, SettingsDialog, GroupEditor, ThreadDialog, allowDiscard } from './dialogs'
+import { Sidebar, MobileNav, Discover, tabIndexOf } from './discover'
+import { Dialog, RolePreview, Editor, SettingsDialog, GroupEditor, ThreadDialog, ReauthDialog, allowDiscard } from './dialogs'
 import { Conversation } from './conversation'
+import { Worlds } from './worlds'
+import { newIsland, islandPath, residents, chatId } from './island'
+import { api, watchSession } from './session'
 import './style.css'
 import './studio.css'
 import './reading.css'
 import './echo.css'
+import './worlds.css'
 
-function App({initial,initialModels}) {
+function App({initial,initialModels,user}) {
   const [data, setData] = useState(initial)
   const latest = useRef(data)
   const [models, setModels] = useState(initialModels)
   const [path, setPath] = useState(location.hash.slice(1))
   const [dialog, setDialog] = useState(null)
+  const [reauthNeeded, setReauthNeeded] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [mobile, setMobile] = useState(false)
   const [storageWarning, warn] = useState(false)
@@ -37,7 +42,47 @@ function App({initial,initialModels}) {
   const blocked = useRef(false)
   const thread = data.threads.find(t => 'chat/'+t.id === path) || previews.get(path.slice(5))
   const active = thread && chatProfile(thread,characters)
-  const page = active ? 'chat' : ['chats','mine','favorites','groups'].includes(path) ? path : 'home'
+  const [emptyIsland] = useState(newIsland)
+  const island = data.worlds?.huideng || emptyIsland
+  const visiting = residents.find(r => path===islandPath(r.id))
+  const page = active ? 'chat' : visiting ? 'worlds' : ['chats','mine','favorites','groups','worlds'].includes(path) ? path : 'home'
+  // Android may defer :active until touchend. Reflect the actual press without
+  // forcing React renders, and clear it when a scroll or a drag takes over.
+  useEffect(() => {
+    let pressed
+    const release = () => {
+      if (pressed) delete pressed.dataset.pressed
+      pressed = null
+    }
+    const down = e => {
+      release()
+      if (!e.isPrimary || e.pointerType === 'mouse' || e.button !== 0) return
+      pressed = e.target.closest('button:enabled:not(.backdrop)')
+      if (pressed) pressed.dataset.pressed = 'true'
+    }
+    const events = ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']
+    document.addEventListener('pointerdown', down, true)
+    events.forEach(type => window.addEventListener(type, release))
+    return () => {
+      document.removeEventListener('pointerdown', down, true)
+      events.forEach(type => window.removeEventListener(type, release))
+      release()
+    }
+  }, [])
+
+  const main = useRef(null)
+  const lastPage = useRef(page)
+  // The nav stays mounted. Animate only the new keyed view, never a live copy
+  // of the departing conversation or any of its network/storage effects.
+  useLayoutEffect(() => {
+    const from = lastPage.current
+    lastPage.current = page
+    if (from === page && page !== 'chat' && page !== 'worlds') return
+    const view = main.current.firstElementChild
+    const forward = visiting || page === 'chat' || (from !== 'chat' && tabIndexOf(page) > tabIndexOf(from))
+    view.style.setProperty('--enter-x', forward ? '1' : '-1')
+    view.classList.add('page-enter')
+  }, [page, path])
   const currentModel = models.find(m => m.purpose === 'text' && m.id === data.provider)
 
   useEffect(() => {
@@ -63,11 +108,17 @@ function App({initial,initialModels}) {
     window.addEventListener('keydown', keys)
     return () => { window.removeEventListener('beforeunload',leaving); window.removeEventListener('hashchange', route); window.removeEventListener('keydown', keys) }
   }, [])
-  useEffect(() => { document.title = `${active?.name || '角色聊天'} · Echo` }, [active])
+  useEffect(() => { document.title = `${active?.name || visiting?.name || (page==='worlds'?'回灯岛':'角色聊天')} · Echo` }, [active,visiting,page])
+
+  useEffect(() => watchSession(user.id, event => {
+    if (event.type === 'logout' || event.type === 'switched') hardLock()
+    else if (event.type === 'expired') setReauthNeeded(true)
+    else if (event.type === 'unlocked') setReauthNeeded(false)
+  }), [user.id])
 
   useEffect(() => {
     if (!('BroadcastChannel' in window)) return
-    const bus = new BroadcastChannel('echo.updates')
+    const bus = new BroadcastChannel(`echo.updates.${user.id}`)
     channel.current = bus
     // Defer remote updates while the user is editing or the model is streaming.
     // Don't drop notifications: catch up when the form/room closes or regains focus.
@@ -119,6 +170,15 @@ function App({initial,initialModels}) {
     link.download='Echo-文本备份.json'
     link.href=URL.createObjectURL(new Blob([JSON.stringify(latest.current)],{type:'application/json'}))
     link.click(); setTimeout(()=>URL.revokeObjectURL(link.href),10000)
+  }
+  function updateIsland(change) {
+    const worlds=latest.current.worlds
+    const before=worlds?.huideng || emptyIsland
+    if (blocked.current || before.run!==island.run) return
+    const next=change(before)
+    if (next===before) return
+    if (next.run!==before.run) residents.forEach(r=>drafts.delete(chatId(before,r.id)))
+    commit({worlds:{...worlds,huideng:next}})
   }
   function go(route, hit=null) {
     setSearchHit(hit)
@@ -202,19 +262,36 @@ function App({initial,initialModels}) {
 
   return <div className={`app ${collapsed ? 'collapsed' : ''} ${mobile ? 'menu-open' : ''}`}>
     <Sidebar {...common} current={thread?.id} mobile={mobile}/>
-    <main>{active ? <Conversation key={thread.id} previewOnly={previews.has(thread.id)} savingPaused={blocked.current}
+    <main ref={main}>{active ? <Conversation key={thread.id} previewOnly={previews.has(thread.id)} savingPaused={blocked.current}
       searchQuery={searchHit?.id === thread.id ? searchHit.query : ''} clearSearch={() => setSearchHit(null)} {...{ thread, c:active, data, currentModel, update, favorite, modal, branch, models, drafts, back, startScenario }}
       saveReading={reading => commit({ reading })} newChat={() => openChat(active, true)}/> :
+      page==='worlds' ? <Worlds key={island.run+path} save={island} change={updateIsland} savingPaused={blocked.current}
+        {...{visiting,go,modal,data,models,currentModel,drafts,toggle,collapsed}} saveReading={reading => commit({reading})}/> :
       <Discover key={page} {...common} views={views} queryRef={queryRef} startScenario={startScenario}/>}
-      {!active && <MobileNav page={page} go={go}/>}
+      {!active && !visiting && <MobileNav page={page} go={go}/>}
     </main>
     {storageWarning && <div role="alert" className="toast">{storageWarning} <button onClick={backup}>备份文本</button></div>}
-    {dialog?.kind === 'preview' && <RolePreview c={dialog.c} {...{ favorite, openChat, close }} favorites={data.favorites}
+    {dialog?.kind === 'preview' && <RolePreview c={dialog.c} origin={dialog.origin} {...{ favorite, openChat, close }} favorites={data.favorites}
       returning={data.threads.some(t => t.owner === dialog.c.id)}/>}
     {dialog?.kind === 'edit' && <Editor existing={dialog.c} submit={edit} close={close}
       remove={() => modal({ kind:'deleteRole', id:dialog.c.id })}/>}
     {dialog?.kind === 'group' && <GroupEditor existing={dialog.group} characters={characters} custom={data.custom} close={close} submit={saveGroup}/>}
-    {dialog?.kind === 'settings' && <SettingsDialog {...{ data, models, setModels, currentModel, close }} submit={value => { commit(value); close() }}/>}
+    {dialog?.kind === 'settings' && <SettingsDialog {...{ data, models, setModels, currentModel, close, user }}
+      submit={value => { commit(value); close() }}
+      onImportBackup={restored => {
+        blocked.current = false
+        warn(false)
+        latest.current = restored
+        setData(restored)
+        channel.current?.postMessage(restored.revision)
+      }}/>}
+    {reauthNeeded && <ReauthDialog user={user} onSwitchAccount={hardLock} onUnlocked={async () => {
+      setReauthNeeded(false)
+      try {
+        const res = await api('/api/models', { cache: 'no-store' })
+        if (res.ok) setModels(await res.json())
+      } catch { /* ignore transient network error */ }
+    }}/>}
     {['deleteThread','rename'].includes(dialog?.kind) && <ThreadDialog
       thread={data.threads.find(t=>t.id===dialog.id)} characters={characters} close={close} remove={remove}
       rename={dialog.kind==='rename' ? title=>{
@@ -229,6 +306,11 @@ function App({initial,initialModels}) {
 }
 
 const root=createRoot(document.getElementById('root'))
+function hardLock() {
+  root.unmount()
+  document.title='登录 · Echo'
+  location.replace('/')
+}
 function startupError(title,detail,alternative) {
   root.render(<div className="empty startup" role="alert">
     <img src="/echo.svg" alt="Echo" width="52" height="52"/><h3>{title}</h3>
@@ -240,25 +322,32 @@ function startupError(title,detail,alternative) {
 async function start() {
   // A running Node process can serve a newer dist with the old model schema.
   // Refuse writes to that version before even migrating the local journal.
-  let initialModels
+  let user, initialModels
   try {
-    const res=await fetch('/api/models',{cache:'no-store'})
-    if(!res.ok) throw Error()
-    if(res.headers.get('X-Echo-API')!=='2') {
-      if(location.port==='4317') {
+    const sessionRes=await fetch('/api/session',{cache:'no-store',redirect:'error'})
+    if (sessionRes.headers.get('X-Echo-API')!=='3') {
+      if(location.hostname==='127.0.0.1' && location.port==='4317') {
         return startupError('这里仍是旧版 Echo',
           '请双击项目中的 Start-Echo.cmd 启动新版。新版运行在 4318 时，可点下方按钮进入。两个端口的记录分开保存，原有对话不会被覆盖。',
           'http://127.0.0.1:4318/')
       }
-      return startupError('请重启 Echo 服务','旧版服务仍在运行。关闭原服务后双击 Start-Echo.cmd，再回到本页重新加载。原有对话未改动。')
+      return startupError('请重启 Echo 服务','请在部署主机上更新并重启 Echo，确认新版登录系统已启用。原有对话未改动。')
     }
+    if (!sessionRes.ok) throw Error()
+    const state=await sessionRes.json()
+    if (!state.authenticated || !state.user) return hardLock()
+    user=state.user
+    configureStorage(user)
+    const res=await api('/api/models',{cache:'no-store'})
+    if (res.status===401) return hardLock()
+    if(!res.ok) throw Error()
     initialModels=await res.json()
   } catch {
     return startupError('无法连接本地服务','请确认 Echo 已启动，再重新加载页面。')
   }
   try {
     const initial=await load()
-    root.render(<App initial={initial} initialModels={initialModels}/>)
+    root.render(<App initial={initial} initialModels={initialModels} user={user}/>)
   } catch {
     startupError('无法打开本地数据库','请允许浏览器保存站点数据，检查可用空间后刷新。原有数据未覆盖。')
   }

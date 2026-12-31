@@ -4,7 +4,7 @@ import { Dialog } from './dialogs'
 import { useDrawer } from './drawer'
 import { recipients, retarget, withAnswer, previousAnswer, messageHits } from './interactions'
 import { Appearance } from './appearance'
-import { readingSettings, readingStyle, samplePortrait } from './reading.js'
+import { readingSettings, readingStyle, samplePortrait, visibleScenery } from './reading.js'
 import { ArrowDown, ArrowUp, ArrowLeft, Ellipsis, Palette, Plus, ChevronDown, CornerDownLeft, Copy, Check, MessageCirclePlus, PanelRight, Pencil, RotateCw, Brain, Images, WandSparkles, GitBranch, BookOpen, Play, Scan, Film, Settings,
   SendHorizontal, Square, Trash2, UserRound, Volume2, VolumeX, X, Sparkles } from 'lucide-react'
 import { Portrait, HeartBtn, IconBtn, ScenarioCard } from './discover'
@@ -102,8 +102,10 @@ const MessageHistory = memo(function MessageHistory({ messages, c, art, busy, sh
     <Message hit={i===hitIndex && searchQuery} interrupted={m.interrupted} text={m.content} user={m.role === 'user'} c={m.author ? speakerFor(c,m.author) : c} speaker={m.speaker} voices={voices}
       actions={!busy && <>
         {i===messages.length-1 && !!m.versions?.length && <button className="older-version" onClick={restore}>切换版本 · {m.versions.length+1}</button>}
-        <IconBtn label="绘制此刻" onClick={() => show({kind:'art',at:i})}><WandSparkles/></IconBtn>
-        <IconBtn label="从此处分支" onClick={() => branch(i)}><GitBranch/></IconBtn>
+        {branch && <>
+          <IconBtn label="绘制此刻" onClick={() => show({kind:'art',at:i})}><WandSparkles/></IconBtn>
+          <IconBtn label="从此处分支" onClick={() => branch(i)}><GitBranch/></IconBtn>
+        </>}
       </>}
       onRetry={i === messages.length-1 ? onRetry : null}/>
     {illustrations.get(i)?.map(pic => <button key={pic.id} className="still" onClick={() => show({kind:'art',at:i,initial:'album',focus:pic})}>
@@ -227,7 +229,7 @@ function Composer({ input, send, stream, replySlot, openTools, suggestions, c, s
           <Portrait c={m}/><b>{m.name}</b><small>{m.subtitle}</small>{menu.index === i && <CornerDownLeft size={15}/>}
         </button>)}
       </div>}
-      <IconBtn label="聊天工具" className="open-tools" onClick={openTools} disabled={busy} aria-haspopup="dialog"><Plus size={21}/></IconBtn>
+      {openTools && <IconBtn label="聊天工具" className="open-tools" onClick={openTools} disabled={busy} aria-haspopup="dialog"><Plus size={21}/></IconBtn>}
       <textarea rows={1} aria-label="消息" maxLength={3000} ref={input} value={draft}
         aria-autocomplete={members ? 'list' : undefined} aria-controls={menu ? 'mention-list' : undefined}
         aria-activedescendant={menu ? `mention-${menu.index}` : undefined}
@@ -257,7 +259,7 @@ function Composer({ input, send, stream, replySlot, openTools, suggestions, c, s
   </>
 }
 
-export function Conversation({ thread, c, data, currentModel, update, favorite, modal, back, newChat, branch, models, drafts, startScenario, saveReading, previewOnly, searchQuery, clearSearch, savingPaused }) {
+export function Conversation({ thread, c, data, currentModel, update, favorite, modal, back, newChat, branch, models, drafts, startScenario, saveReading, previewOnly, searchQuery, clearSearch, savingPaused, world }) {
   const reading = readingSettings(data.reading)
   const [colors, setColors] = useState({})
   // Read only portraits already displayed by the page; no new image requests.
@@ -281,6 +283,7 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
   const [smart,smartMode] = useState(!!drafts.get(thread.id)?.smart)
   const [progress,step] = useState('')
   useEffect(()=>{
+    if (world) return
     let cancelled=false
     pictures('thread',thread.id).then(rows => {
       if (!cancelled && rows.length) setArt(rows.sort((a,b) => a.time-b.time))
@@ -349,14 +352,17 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
   },[hitIndex,searchQuery,art])
   const groupKey = JSON.stringify(group)
   useEffect(() => { retryPlan.current = null; setError('') },[groupKey])
+  useEffect(() => {
+    if (world && messages.at(-1)?.scene) { retryPlan.current=null; setError(''); warn('') }
+  },[messages])
   const busy = live !== null || !!progress
   const first = messages.length === 1
-  const script = !group && scenarioForRole(c.id)
+  const script = !world && !group && scenarioForRole(c.id)
   const last = messages.at(-1)
   const resume = last?.interrupted && last.author!==narrator.id && (!group || (member(last.author) && (!selected || selected===last.author)))
   const suggestions = resume ? [(group ? `@${member(last.author).name} ` : '')+'请接着刚才的话说。']
     : group ? openingReplies(thread)?.filter(text =>
-    !selected || !text.startsWith('@') || text.startsWith(`@${member(selected)?.name} `)) : first && c.suggestions
+    !selected || !text.startsWith('@') || text.startsWith(`@${member(selected)?.name} `)) : world?.suggestions || (first && c.suggestions)
 
   useEffect(() => () => {
     stream.current?.abort()
@@ -477,7 +483,7 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
       if (stream.current === ctl) { setLive(null);step('');stream.current = null }
     }
   }
-  const canRetry = group ? !invalidGroup && !last?.opening && (last?.role === 'user' || member(last?.author)) : !first
+  const canRetry = last?.scene ? false : group ? !invalidGroup && !last?.opening && (last?.role === 'user' || member(last?.author)) : !first
   function retryLast() {
     if (last.author === narrator.id) run(messages.slice(0,-1), [narrator], true)
     else send('', true)
@@ -510,18 +516,19 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
     <Icon size={15}/>{title}{title==='续聊一轮' && <small>{continuation.missing?'请重新选人':continuation.label}</small>}
   </button>)
   return <div className={`room ${immersive?'immersive':''}`} aria-busy={busy}>
-    <div className={`chat-main ${reading.layout === 'novel' ? 'novel' : ''} ${wallpaper?'has-art':''}`} style={{ ...style, ...wallpaper }}>
+    <div className={`chat-main ${reading.layout === 'novel' ? 'novel' : ''} ${wallpaper?'has-art':''}`}
+      data-scenery={visibleScenery(reading, wallpaper)} style={{ ...style, ...wallpaper }}>
       <header className="chat-head">
         <IconBtn label="返回" onClick={back}><ArrowLeft size={21}/></IconBtn>
         <div className="chat-name"><Portrait c={c} onReady={portraitLoaded}/><b>{thread.title || c.name}</b></div>
         <IconBtn label="聊天外观" className="appearance-trigger" aria-haspopup="dialog" onClick={() => show({kind:'appearance'})}>
           <Palette size={19}/><span>{reading.layout === 'novel' ? '小说' : '外观'}</span>
         </IconBtn>
-        {group ? <IconBtn label="管理群聊" onClick={editGroup} disabled={busy}><Pencil size={18}/></IconBtn> : <>
+        {world ? <button className="world-return" onClick={back}>{world.name}</button> : group ? <IconBtn label="管理群聊" onClick={editGroup} disabled={busy}><Pencil size={18}/></IconBtn> : <>
           <HeartBtn {...heartProps}/>
           <IconBtn label="新建对话" onClick={startFresh}><MessageCirclePlus size={20}/></IconBtn>
         </>}
-        <IconBtn className="info-toggle" label="角色资料" onClick={() => setInfo(true)}><PanelRight size={19}/></IconBtn>
+        {!world && <IconBtn className="info-toggle" label="角色资料" onClick={() => setInfo(true)}><PanelRight size={19}/></IconBtn>}
       </header>
       {!!hits.length && <div className="search-nav">
         <span>“{searchQuery}”</span><b>{cursor+1} / {hits.length}</b>
@@ -551,14 +558,15 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
         </div>
       </div>
       <div className="compose-wrap">
-        <div className="studio-tools">{toolButtons}</div>
+        {world ? <fieldset disabled={busy || savingPaused} className="world-controls" aria-label="岛上行动">{world.actions}</fieldset> :
+          <div className="studio-tools">{toolButtons}</div>}
         {group && (invalidGroup ? <button className="error-box" onClick={editGroup}>请补齐至少两位不同名字的角色 · 管理群聊</button> :
           <div className="targets" aria-label="指定本轮发言角色">
             <button aria-pressed={!selected&&!smart} onClick={() => {setTarget('');smartMode(false)}} disabled={busy}>全员</button>
             <button aria-pressed={smart} onClick={()=>{setTarget('');smartMode(true)}} disabled={busy}><Sparkles size={14}/>智能</button>
             {members.map(m => <button key={m.id} aria-label={`@${m.name}`} aria-pressed={selected === m.id} onClick={() => {smartMode(false); setTarget(m.id === selected ? '' : m.id); input.current.focus() }} disabled={busy}><Portrait c={m}/><span className="target-name"><span>@</span>{m.name}</span></button>)}
           </div>)}
-        <Composer {...{scroller,follow,immersive,savingPaused}} clearTarget={()=>setTarget('')} hasModel={models.some(m=>m.purpose==='text')} openTools={() => show({kind:'tools'})} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
+        <Composer {...{scroller,follow,immersive,savingPaused}} clearTarget={()=>setTarget('')} hasModel={models.some(m=>m.purpose==='text')} openTools={world ? null : () => show({kind:'tools'})} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
       </div>
     </div>
     {studio?.kind==='appearance' && <Appearance settings={reading} portraitColor={portraitColor} character={group ? members[0] : c}
@@ -570,7 +578,7 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
     {studio?.kind==='journal' && <Journal {...studioProps}/>}
     {studio?.kind==='art' && <ArtStudio {...studioProps} {...studio} art={art} onArtChange={onArtChange}/>}
     {info && <button className="backdrop info-toggle" aria-label="收起角色资料" onClick={() => setInfo(false)}/>}
-    <section ref={drawer} role={info?'dialog':undefined} aria-label="资料" aria-modal={info || undefined} className={`bio ${info ? 'show' : ''}`} style={style}>
+    {!world && <section ref={drawer} role={info?'dialog':undefined} aria-label="资料" aria-modal={info || undefined} className={`bio ${info ? 'show' : ''}`} style={style}>
       <IconBtn className="info-toggle" label="关闭资料" onClick={() => setInfo(false)}><X size={19}/></IconBtn>
       {group ? <>
         <h2>{c.name}</h2><p>{group.scene || '自由聊天'}</p>
@@ -588,6 +596,6 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
       {data.custom.some(item => item.id === c.id) && <button onClick={() => modal({ kind:'edit', c })}><Pencil/>编辑角色</button>}
       </>}
       {!previewOnly && <button onClick={() => modal({ kind:'deleteThread', id:thread.id })}><Trash2/>删除对话</button>}
-    </section>
+    </section>}
   </div>
 }

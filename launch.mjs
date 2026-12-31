@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { selectService, probeService, localUrl } from './startup.mjs'
 
 if (existsSync('.env')) process.loadEnvFile('.env')
+if (process.env.PUBLIC_ORIGIN) throw Error('已配置公网域名，请在 HTTPS 反向代理后用 npm start 运行。')
 const requested = Number(process.env.PORT || 4317)
 const { port, running } = await selectService(requested)
 const url = localUrl(port)
@@ -11,7 +12,8 @@ if (port !== requested) console.log(`${requested} 端口不是新版 Echo，改�
 
 if (!running) {
   process.env.PORT = String(port)
-  const { server } = await import('./server.mjs')
+  const { startServer } = await import('./server.mjs')
+  const server = await startServer()
   if (!server.listening) await once(server,'listening')
   if (await probeService(port) !== 'ready') {
     server.close()

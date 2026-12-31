@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { BookOpen, Check, MessageCircle, Minus, Plus } from 'lucide-react'
 import { Dialog } from './dialogs'
 import { IconBtn } from './discover'
-import { palettes, readingSettings, readingStyle, defaultAccent } from './reading.js'
+import { palettes, readingSettings, readingStyle, defaultAccent, scenery, visibleScenery } from './reading.js'
 
 export function Appearance({ settings, portraitColor, character, wallpaper, close, save }) {
   const [draft, setDraft] = useState(settings)
@@ -17,12 +17,25 @@ export function Appearance({ settings, portraitColor, character, wallpaper, clos
         <button aria-pressed={!novel} onClick={() => change('layout','bubble')}><MessageCircle size={17}/>气泡模式</button>
         <button aria-pressed={novel} onClick={() => change('layout','novel')}><BookOpen size={17}/>小说模式</button>
       </div>
-      <div className={`reading-preview ${novel ? 'novel' : ''} ${wallpaper ? 'has-art' : ''}`} style={wallpaper} aria-label="样式预览">
+      <div className={`reading-preview ${novel ? 'novel' : ''} ${wallpaper ? 'has-art' : ''}`}
+        data-scenery={visibleScenery(draft, wallpaper)} style={wallpaper} aria-label="样式预览">
         <strong>{character?.name || '角色'}</strong>
         <p><em>窗外的雨停了。</em> 要去散散步吗？</p>
         {novel && <strong>我</strong>}
         <p>好，走河边那条路吧。</p>
       </div>
+      <div className="reading-row"><h3>聊天背景</h3>{wallpaper && <span>本段相册图片</span>}</div>
+      {wallpaper ? <p className="tip">在相册取消本段背景后，可选择内置风景。</p> :
+        <div className="scenery-options" role="group" aria-label="聊天背景">
+          {scenery.map(s => <button key={s.id} data-scenery={s.id} aria-pressed={s.id === draft.scenery}
+            onClick={() => change('scenery',s.id)}>
+            {s.name}{s.id === draft.scenery && <Check size={16} strokeWidth={3}/>}
+          </button>)}
+        </div>}
+      {(wallpaper || draft.scenery !== 'plain') && <label className="wall-strength">背景可见度
+        <input type="range" min="0" max="60" step="5" value={background} aria-label="背景可见度" onChange={e => change('background',Number(e.target.value))}/>
+        <output>{background}%</output>
+      </label>}
       <div className="reading-row"><h3>主题色</h3><span>{current.name}</span></div>
       <div className="swatches" role="group" aria-label="主题色">
         {palettes.map(p => <button key={p.id} aria-label={p.name} title={p.name} aria-pressed={p.id === theme}
@@ -37,10 +50,6 @@ export function Appearance({ settings, portraitColor, character, wallpaper, clos
           <IconBtn label="增大字号" disabled={size>=22} onClick={() => change(layout,size+1)}><Plus size={17}/></IconBtn>
         </div>
       </div>
-      {wallpaper && <label className="wall-strength">背景可见度
-        <input type="range" min="0" max="60" step="5" value={background} aria-label="背景可见度" onChange={e => change('background',Number(e.target.value))}/>
-        <output>{background}%</output>
-      </label>}
       <p className="tip">外观应用于所有对话，两种模式分别记住字号。{theme === 'avatar' && '群聊以首位成员定色，每位发言人保留自己的颜色。'}</p>
       <div className="actions">
         <button className="text-btn" onClick={() => setDraft(readingSettings())}>恢复默认</button>

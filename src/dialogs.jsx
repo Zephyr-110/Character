@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, Heart, MessageCircle, ImagePlus, Trash2, X, Pencil, Plus, ShieldCheck, Network, Search } from 'lucide-react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Check, ChevronDown, Heart, MessageCircle, ImagePlus, Trash2, X, Pencil, Plus, ShieldCheck, Network, Search, Copy, KeyRound, Users, Download, Upload, Lock, Monitor, UserPlus } from 'lucide-react'
 import { categories, roster } from './characters'
 import { IconBtn, Portrait } from './discover'
-import { avatarFrom, blankCharacter, albumCount, chatProfile, preview } from './storage'
+import { avatarFrom, blankCharacter, albumCount, chatProfile, preview, exportLocalBackup, importLocalBackup } from './storage'
+import { api, signOut, reauthenticate } from './session'
 import { normalizeRelay } from '../relay.mjs'
 
 export function allowDiscard(scope=document) {
@@ -16,15 +17,27 @@ export function CancelButton({close, children='取消', ...props}) {
   }}>{children}</button>
 }
 
-export function Dialog({ title, close, children, dirty=false }) {
+export function Dialog({ title, close, children, dirty=false, origin }) {
   const ref = useRef(null)
-  const dismiss = () => { if (allowDiscard(ref.current)) close() }
-  useEffect(() => {
+  async function dismiss() {
+    const dialog = ref.current
+    if (dialog.dataset.leaving || !allowDiscard(dialog)) return
+    if (origin) {
+      dialog.dataset.leaving = 'true'
+      const exit = dialog.getAnimations().find(a => a.animationName === 'preview-out')
+      if (exit) await exit.finished.catch(() => {})
+      if (!dialog.open || !dialog.isConnected) return
+    }
+    close()
+  }
+  useLayoutEffect(() => {
     const dialog = ref.current
     dialog.showModal()
     return () => dialog.close()
   }, [])
-  return <dialog ref={ref} aria-label={title} data-dirty={dirty || undefined} onCancel={e=>{ e.preventDefault(); dismiss() }}
+  return <dialog ref={ref} className={origin ? 'preview-dialog' : undefined}
+    style={origin && { transformOrigin:`calc(50% + ${origin.x}px - 50vw) calc(50% + ${origin.y}px - 50dvh)` }}
+    aria-label={title} data-dirty={dirty || undefined} onCancel={e=>{ e.preventDefault(); dismiss() }}
     onClick={e => e.target === e.currentTarget && dismiss()}>
     <div className="dialog-panel">
       <div className="dialog-head"><h2>{title}</h2><IconBtn label="关闭" onClick={dismiss}><X size={20}/></IconBtn></div>
@@ -33,9 +46,9 @@ export function Dialog({ title, close, children, dirty=false }) {
   </dialog>
 }
 
-export function RolePreview({ c, returning, favorite, favorites, openChat, close }) {
+export function RolePreview({ c, origin, returning, favorite, favorites, openChat, close }) {
   const liked = favorites.includes(c.id)
-  return <Dialog title="角色预览" close={close}>
+  return <Dialog title="角色预览" close={close} origin={origin}>
     <div className="role-preview">
       <div className="preview-poster" style={{ '--tint':c.tint || '#202b32' }}>
         <Portrait c={c}/>
@@ -162,7 +175,7 @@ export function GroupEditor({ existing, characters, custom, close, submit }) {
 
 const defaults = { qwen:'qwen-plus', deepseek:'deepseek-flash', openai:'gpt-5.4-mini', relay:'' }
 
-function ConnectionForm({ initial, cancel, saved, models, activate }) {
+function ConnectionForm({ initial, cancel, saved, models, activate, user }) {
   const [kind, setKind] = useState(initial.kind)
   const [purpose,setPurpose] = useState(initial.purpose || 'text')
   const [reuse,setReuse] = useState('')
@@ -175,13 +188,14 @@ function ConnectionForm({ initial, cancel, saved, models, activate }) {
   const [removing, setRemoving] = useState(false)
   const relay = kind === 'relay'
   const editing = !!initial.id
-  const normalized = relay && normalizeRelay(base)
+  const allowLocal = !user || user.role === 'owner'
+  const normalized = relay && normalizeRelay(base, { allowLocal })
   const sameService = models.filter(m => m.kind === kind && (!relay || m.base === normalized))
   async function save(remove) {
     if (pending) return
     setPending(true)
     try {
-      const res = await fetch('/api/models', {method:'POST', headers:{'Content-Type':'application/json'},
+      const res = await api('/api/models', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({id:initial.id, kind, purpose, reuse, model, base, name:name.trim(), key:key.trim(), remove})})
       const result = await res.json()
       if (!res.ok) throw Error(result.error || '配置保存失败。')
@@ -207,7 +221,7 @@ function ConnectionForm({ initial, cancel, saved, models, activate }) {
     {!reuse && <label>API Key<input type="password" autoComplete="new-password" required={!editing} value={key} maxLength={4096}
       placeholder={editing ? '已保存，留空则沿用原密钥' : relay ? '使用该中转独立发放的密钥' : '填写所选服务的官方密钥'} onChange={e => setKey(e.target.value)}/></label>}
     <label>配置名称（可选）<input value={name} maxLength={32} placeholder="便于区分不同账号或模型" onChange={e => setName(e.target.value)}/></label>
-    <p className="tip">{relay ? `请使用兼容 ${purpose==='image'?'Images（返回 b64_json）':purpose==='vector'?'Embeddings':'Chat Completions'} 的可信中转。` : '密钥只用于对应的官方接口。'}密钥由 Windows 当前账户加密保存。复用会复制密钥，各配置独立更新。保存不会调用模型。</p>
+    <p className="tip">{relay ? `请使用兼容 ${purpose==='image'?'Images（返回 b64_json）':purpose==='vector'?'Embeddings':'Chat Completions'} 的可信${allowLocal ? '中转' : '公网 HTTPS 中转（不支持本机或内网地址）'}。` : '密钥只用于对应的官方接口。'}密钥仅归当前账号在服务器加密保存，其他人无法查看或调用。复用会复制密钥，各配置独立更新。保存不会调用模型。</p>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="actions">
       {editing && <button type="button" disabled={pending} className="text-btn danger" onClick={() => removing ? save(true) : setRemoving(true)}>{removing ? '确认移除' : '移除配置'}</button>}
@@ -217,14 +231,407 @@ function ConnectionForm({ initial, cancel, saved, models, activate }) {
   </form></Dialog>
 }
 
-export function SettingsDialog({ data, models, currentModel, close, submit, setModels }) {
+function formatTime(ms) {
+  if (!ms) return '—'
+  return new Date(ms).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function AccountSecurityDialog({ user, close }) {
+  const isOwner = user.role === 'owner'
+  const minLen = isOwner ? 15 : 8
+  const maxLen = isOwner ? 256 : 128
+  const [currentPassword, setCurrent] = useState('')
+  const [newPassword, setNext] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [pwdStatus, setPwdStatus] = useState({ type: '', text: '' })
+  const [savingPwd, setSavingPwd] = useState(false)
+  const [sessions, setSessions] = useState(null)
+  const [sessionError, setSessionError] = useState('')
+  const [busySession, setBusySession] = useState('')
+
+  async function loadSessions() {
+    setSessionError('')
+    try {
+      const res = await api('/api/account/sessions', { cache: 'no-store' })
+      const list = await res.json()
+      if (!res.ok) throw Error(list.error || '无法读取登录设备列表。')
+      setSessions(list)
+    } catch (e) { setSessionError(e.message || '读取失败。') }
+  }
+  useEffect(() => { loadSessions() }, [])
+
+  async function submitPassword(e) {
+    e.preventDefault()
+    if (savingPwd) return
+    if (newPassword !== confirm) return setPwdStatus({ type: 'error', text: '两次输入的新密码不一致。' })
+    setSavingPwd(true)
+    setPwdStatus({ type: '', text: '' })
+    try {
+      const res = await api('/api/account/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      })
+      const result = await res.json()
+      if (!res.ok) throw Error(result.error || '修改密码失败。')
+      setCurrent(''); setNext(''); setConfirm('')
+      setPwdStatus({ type: 'ok', text: result.revokedOthers ? `密码已修改，同时已下线其他 ${result.revokedOthers} 台设备。` : '密码已修改。' })
+      loadSessions()
+    } catch (err) {
+      setPwdStatus({ type: 'error', text: err.message || '修改失败。' })
+    } finally { setSavingPwd(false) }
+  }
+
+  async function revoke(payload, label) {
+    setBusySession(label)
+    setSessionError('')
+    try {
+      const res = await api('/api/account/sessions/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const result = await res.json()
+      if (!res.ok) throw Error(result.error || '操作失败。')
+      if (result.revokedCurrent) { location.replace('/'); return }
+      await loadSessions()
+    } catch (err) {
+      setSessionError(err.message || '操作失败。')
+    } finally { setBusySession('') }
+  }
+
+  const dirty = !!(currentPassword || newPassword || confirm)
+  const otherCount = (sessions || []).filter(s => !s.current).length
+  return <Dialog title="账号安全与设备" dirty={dirty} close={close}>
+    <form onSubmit={submitPassword}>
+      <h3><KeyRound size={15}/> 修改密码</h3>
+      <label>当前密码<input type="password" required autoComplete="current-password" value={currentPassword} onChange={e => setCurrent(e.target.value)}/></label>
+      <label>新密码（{minLen}–{maxLen} 位）<input type="password" required minLength={minLen} maxLength={maxLen} autoComplete="new-password" value={newPassword} onChange={e => setNext(e.target.value)}/></label>
+      <label>确认新密码<input type="password" required minLength={minLen} maxLength={maxLen} autoComplete="new-password" value={confirm} onChange={e => setConfirm(e.target.value)}/></label>
+      {pwdStatus.text && <p className={pwdStatus.type === 'error' ? 'error' : 'ok-note'} role={pwdStatus.type === 'error' ? 'alert' : 'status'}>{pwdStatus.text}</p>}
+      <div className="inline-actions"><button className="primary" disabled={savingPwd}>{savingPwd ? '保存中…' : '更新密码'}</button></div>
+    </form>
+
+    <div className="admin-block">
+      <div className="admin-head">
+        <h3><Monitor size={15}/> 登录设备</h3>
+        {otherCount > 0 && <button type="button" className="text-btn danger" disabled={!!busySession} onClick={() => revoke({ allOthers: true }, 'all')}>下线其他全部设备</button>}
+      </div>
+      {sessionError && <p className="error" role="alert">{sessionError}</p>}
+      {!sessions && !sessionError && <p className="tip">正在读取设备列表…</p>}
+      {sessions && <div className="admin-list">{sessions.map(s => <div key={s.id} className="admin-item">
+        <div>
+          <strong>{s.device}{s.current && <span className="pill ok">当前设备</span>}{s.remember && <span className="pill">记住设备</span>}</strong>
+          <small>最近活跃 {formatTime(s.lastSeenAt)} · 有效期至 {formatTime(s.expiresAt)}</small>
+        </div>
+        {!s.current && <button type="button" className="text-btn danger" disabled={busySession === s.id} onClick={() => revoke({ sessionId: s.id }, s.id)}>下线</button>}
+      </div>)}</div>}
+    </div>
+    <div className="actions"><button type="button" className="secondary" onClick={close}>返回设置</button></div>
+  </Dialog>
+}
+
+function AdminDialog({ close }) {
+  const [tab, setTab] = useState('invites')
+  const [invites, setInvites] = useState(null)
+  const [users, setUsers] = useState(null)
+  const [note, setNote] = useState('')
+  const [expiresInHours, setExpires] = useState('168')
+  const [maxUses, setMaxUses] = useState('1')
+  const [created, setCreated] = useState(null)
+  const [resetResult, setResetResult] = useState(null)
+  const [copied, setCopied] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function refreshAll() {
+    setError('')
+    try {
+      const [invRes, usrRes] = await Promise.all([
+        api('/api/admin/invites', { cache: 'no-store' }),
+        api('/api/admin/users', { cache: 'no-store' }),
+      ])
+      const [invData, usrData] = await Promise.all([invRes.json(), usrRes.json()])
+      if (!invRes.ok) throw Error(invData.error || '无法读取邀请码。')
+      if (!usrRes.ok) throw Error(usrData.error || '无法读取成员列表。')
+      setInvites(invData)
+      setUsers(usrData)
+    } catch (e) { setError(e.message || '加载失败。') }
+  }
+  useEffect(() => { refreshAll() }, [])
+
+  async function createInvite(e) {
+    e.preventDefault()
+    if (busy) return
+    setBusy(true); setError('')
+    try {
+      const res = await api('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          note: note.trim(),
+          expiresInHours: expiresInHours === '0' ? null : Number(expiresInHours),
+          maxUses: Number(maxUses),
+        }),
+      })
+      const result = await res.json()
+      if (!res.ok) throw Error(result.error || '生成失败。')
+      setCreated(result)
+      setNote('')
+      setCopied('')
+      await refreshAll()
+    } catch (err) { setError(err.message || '生成失败。') }
+    finally { setBusy(false) }
+  }
+
+  async function revokeInvite(id) {
+    setBusy(true); setError('')
+    try {
+      const res = await api('/api/admin/invites/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+      const result = await res.json()
+      if (!res.ok) throw Error(result.error || '撤销失败。')
+      await refreshAll()
+    } catch (err) { setError(err.message || '撤销失败。') }
+    finally { setBusy(false) }
+  }
+
+  async function toggleUser(u) {
+    const next = u.status === 'active' ? 'disabled' : 'active'
+    if (next === 'disabled' && !window.confirm(`停用成员「${u.username}」？对方所有在线设备将立即被踢下线，无法继续登录。`)) return
+    setBusy(true); setError('')
+    try {
+      const res = await api('/api/admin/users/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: u.id, status: next }),
+      })
+      const result = await res.json()
+      if (!res.ok) throw Error(result.error || '操作失败。')
+      await refreshAll()
+    } catch (err) { setError(err.message || '操作失败。') }
+    finally { setBusy(false) }
+  }
+
+  async function resetUser(u) {
+    if (!window.confirm(`为成员「${u.username}」生成新的临时密码？对方旧密码和所有在线会话将立即失效。`)) return
+    setBusy(true); setError('')
+    try {
+      const res = await api('/api/admin/users/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: u.id }),
+      })
+      const result = await res.json()
+      if (!res.ok) throw Error(result.error || '重置失败。')
+      setResetResult({ username: u.username, password: result.temporaryPassword })
+      setCopied('')
+      await refreshAll()
+    } catch (err) { setError(err.message || '重置失败。') }
+    finally { setBusy(false) }
+  }
+
+  async function handleCopy(label, value) {
+    const ok = await copyText(value)
+    setCopied(ok ? label : '复制失败，请手动选中复制')
+  }
+
+  const inviteLink = created ? `${location.origin}/?invite=${encodeURIComponent(created.code)}` : ''
+  const statusLabel = { active: ['可用', 'ok'], used: ['已用完', ''], expired: ['已过期', ''], revoked: ['已撤销', 'danger'] }
+  const uncopiedSecret = Boolean((created || resetResult) && !copied)
+
+  return <Dialog title="邀请与成员管理" dirty={uncopiedSecret} close={close}>
+    <div className="admin-tabs" role="tablist">
+      <button type="button" role="tab" aria-selected={tab === 'invites'} onClick={() => setTab('invites')}><UserPlus size={15}/>邀请码{invites ? ` (${invites.filter(i => i.status === 'active').length})` : ''}</button>
+      <button type="button" role="tab" aria-selected={tab === 'users'} onClick={() => setTab('users')}><Users size={15}/>成员{users ? ` (${users.length})` : ''}</button>
+    </div>
+
+    {error && <p className="error" role="alert">{error}</p>}
+
+    {tab === 'invites' ? <>
+      <form className="invite-form" onSubmit={createInvite}>
+        <label>备注（可选，便于记住发给谁）<input maxLength={60} value={note} placeholder="例如：发给小王" onChange={e => setNote(e.target.value)}/></label>
+        <div className="form-row">
+          <label>有效期<select value={expiresInHours} onChange={e => setExpires(e.target.value)}>
+            <option value="24">24 小时</option>
+            <option value="168">7 天（默认）</option>
+            <option value="720">30 天</option>
+            <option value="0">永不过期</option>
+          </select></label>
+          <label>可用次数<select value={maxUses} onChange={e => setMaxUses(e.target.value)}>
+            <option value="1">1 次（单人专用）</option>
+            <option value="3">3 次</option>
+            <option value="5">5 次</option>
+            <option value="10">10 次</option>
+          </select></label>
+        </div>
+        <button className="primary" disabled={busy}>{busy ? '生成中…' : '生成邀请码'}</button>
+      </form>
+
+      {created && <div className="secret-box" role="status">
+        <div className="secret-head"><strong>新邀请码已生成（仅展示这一次）</strong><button type="button" className="text-btn" onClick={() => setCreated(null)}>关闭</button></div>
+        <code className="secret-code">{created.code}</code>
+        <div className="secret-actions">
+          <button type="button" className="secondary" onClick={() => handleCopy('已复制邀请码', created.code)}><Copy size={14}/>复制邀请码</button>
+          <button type="button" className="secondary" onClick={() => handleCopy('已复制邀请链接', inviteLink)}><Copy size={14}/>复制邀请链接</button>
+        </div>
+        {copied && <small className="ok-note">{copied}</small>}
+      </div>}
+
+      <p className="tip">仅站主可生成邀请码，受邀成员无法二次邀请他人。服务器仅保存邀请码哈希。</p>
+
+      <div className="admin-list">
+        {!invites && <p className="tip">正在读取邀请记录…</p>}
+        {invites?.length === 0 && <p className="tip">还没有生成过邀请码。</p>}
+        {invites?.map(inv => {
+          const [label, cls] = statusLabel[inv.status] || ['未知', '']
+          return <div key={inv.id} className="admin-item">
+            <div>
+              <strong><code>{inv.prefix}…</code>{inv.note && <span> · {inv.note}</span>}<span className={`pill ${cls}`}>{label}</span></strong>
+              <small>已用 {inv.usedCount}/{inv.maxUses} · 创建于 {formatTime(inv.createdAt)}{inv.expiresAt ? ` · 截止 ${formatTime(inv.expiresAt)}` : ' · 永不过期'}</small>
+              {inv.usedBy?.length > 0 && <small>注册成员：{inv.usedBy.map(u => u.username).join('、')}</small>}
+            </div>
+            {inv.status === 'active' && <button type="button" className="text-btn danger" disabled={busy} onClick={() => revokeInvite(inv.id)}>撤销</button>}
+          </div>
+        })}
+      </div>
+    </> : <>
+      {resetResult && <div className="secret-box" role="status">
+        <div className="secret-head"><strong>已为「{resetResult.username}」重置临时密码</strong><button type="button" className="text-btn" onClick={() => setResetResult(null)}>关闭</button></div>
+        <code className="secret-code">{resetResult.password}</code>
+        <div className="secret-actions">
+          <button type="button" className="secondary" onClick={() => handleCopy('已复制临时密码', resetResult.password)}><Copy size={14}/>复制临时密码</button>
+        </div>
+        {copied && <small className="ok-note">{copied}</small>}
+      </div>}
+
+      <p className="tip">每位成员在自己的浏览器本地保存对话，并在个人设置中配置各自的 API Key，彼此完全隔离。</p>
+
+      <div className="admin-list">
+        {!users && <p className="tip">正在读取成员列表…</p>}
+        {users?.length === 0 && <p className="tip">暂时还没有受邀注册的成员。</p>}
+        {users?.map(u => <div key={u.id} className="admin-item">
+          <div>
+            <strong>{u.username}<span className={`pill ${u.status === 'active' ? 'ok' : 'danger'}`}>{u.status === 'active' ? '正常' : '已停用'}</span></strong>
+            <small>注册于 {formatTime(u.createdAt)} · 在线设备 {u.activeSessions}{u.inviteNote ? ` · 备注：${u.inviteNote}` : ''}</small>
+          </div>
+          <div className="item-actions">
+            <button type="button" className="text-btn" disabled={busy} onClick={() => resetUser(u)}>重置密码</button>
+            <button type="button" className={`text-btn ${u.status === 'active' ? 'danger' : ''}`} disabled={busy} onClick={() => toggleUser(u)}>
+              {u.status === 'active' ? '停用' : '启用'}
+            </button>
+          </div>
+        </div>)}
+      </div>
+    </>}
+
+    <div className="actions"><button type="button" className="secondary" onClick={close}>返回设置</button></div>
+  </Dialog>
+}
+
+export function ReauthDialog({ user, onUnlocked, onSwitchAccount }) {
+  const ref = useRef(null)
+  const [password, setPassword] = useState('')
+  const [remember, setRemember] = useState(false)
+  const [error, setError] = useState('')
+  const [working, setWorking] = useState(false)
+
+  useLayoutEffect(() => {
+    const dialog = ref.current
+    if (!dialog.open) dialog.showModal()
+    return () => { if (dialog.open) dialog.close() }
+  }, [])
+
+  async function submit(e) {
+    e.preventDefault()
+    if (working) return
+    setWorking(true); setError('')
+    try {
+      await reauthenticate({ username: user.username, password, remember })
+      setPassword('')
+      onUnlocked()
+    } catch (err) {
+      setError(err instanceof TypeError ? '无法连接 Echo，请检查网络后重试。' : err.message)
+      setWorking(false)
+    }
+  }
+
+  return <dialog ref={ref} aria-label="重新验证登录" onCancel={e => e.preventDefault()}>
+    <div className="dialog-panel">
+      <div className="dialog-head"><h2><Lock size={18}/> 登录已过期</h2></div>
+      <p className="tip">当前页面的草稿和未保存内容仍保留在浏览器中。重新输入密码即可继续使用。</p>
+      <form onSubmit={submit}>
+        <label>当前账号<input readOnly value={user.username}/></label>
+        <label>登录密码<input type="password" required autoFocus autoComplete="current-password" value={password} maxLength={256} placeholder="输入密码继续" onChange={e => setPassword(e.target.value)}/></label>
+        <label className="toggle"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)}/>记住此设备（14 天免登录）</label>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="actions">
+          <button type="button" className="text-btn danger" disabled={working} onClick={onSwitchAccount}>退出并切换账号</button>
+          <button className="primary" disabled={working}>{working ? '验证中…' : '继续使用'}</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+}
+
+function AccountCard({ user, openSecurity, openAdmin }) {
+  const [working,setWorking]=useState(false)
+  const [error,setError]=useState('')
+  const isOwner = user.role === 'owner'
+  async function logout() {
+    if (!window.confirm('退出当前浏览器的账号？所有标签页都将退出，未保存的修改和草稿会丢失。本机聊天记录会保留。')) return
+    setWorking(true)
+    try { await signOut() }
+    catch { setError('退出失败，请检查网络后重试。'); setWorking(false) }
+  }
+  return <div className="account-card">
+    <div className="owner-account">
+      <span className="account-id"><ShieldCheck size={17}/>{isOwner ? `站主 · ${user.username}` : `成员 · ${user.username}`}</span>
+      <div className="account-actions">
+        {isOwner && <button className="text-btn accent" type="button" onClick={openAdmin}><UserPlus size={14}/>邀请管理</button>}
+        <button className="text-btn" type="button" onClick={openSecurity}><KeyRound size={14}/>安全</button>
+        <button className="text-btn" type="button" disabled={working} onClick={logout}>{working?'退出中…':'退出'}</button>
+      </div>
+    </div>
+    {error && <p role="alert" className="error">{error}</p>}
+  </div>
+}
+
+export function SettingsDialog({ data, models, currentModel, close, submit, setModels, user, onImportBackup }) {
+  const validModel = (id, purpose) => models.some(m => m.id === id && m.purpose === purpose) ? id : ''
   const [nickname, setName] = useState(data.nickname)
   const [provider, setProvider] = useState(currentModel?.id || '')
   const [memory, setMemory] = useState(data.memory)
   const [config, configure] = useState(null)
-  const [prefs, setPrefs] = useState(()=>({memoryProvider:data.memoryProvider || '', promptProvider:data.promptProvider || '',
-    imageProvider:data.imageProvider || '', vectorProvider:data.vectorProvider || '', autoMemory:!!data.autoMemory,
-    autoArt:!!data.autoArt, artStyle:data.artStyle || '日系动画，细腻光影，电影感构图',threshold:data.threshold || 24}))
+  const [subview, setSubview] = useState(null)
+  const [backupMsg, setBackupMsg] = useState({ type: '', text: '' })
+  const [backupBusy, setBackupBusy] = useState(false)
+  const importInputRef = useRef(null)
+  const [prefs, setPrefs] = useState(() => {
+    const imageProvider = validModel(data.imageProvider, 'image')
+    return {
+      memoryProvider: validModel(data.memoryProvider, 'text'),
+      promptProvider: validModel(data.promptProvider, 'text'),
+      imageProvider,
+      vectorProvider: validModel(data.vectorProvider, 'vector'),
+      autoMemory: !!data.autoMemory,
+      autoArt: !!imageProvider && !!data.autoArt,
+      artStyle: data.artStyle || '日系动画，细腻光影，电影感构图',
+      threshold: data.threshold || 24,
+    }
+  })
   const pref = (field,value) => setPrefs(p=>({...p,[field]:value}))
   const thresholds = [...new Set([12,24,48,prefs.threshold].map(n=>Math.max(n,memory+4)))].sort((a,b)=>a-b)
   const selector = (field,label,purpose,empty) => <label>{label}<select value={prefs[field]} onChange={e=>pref(field,e.target.value)}>
@@ -232,9 +639,60 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
   </select></label>
   const activate = !provider && !config?.id
   const preferences = { nickname:nickname.trim() || data.nickname, memory, ...prefs, autoArt:!!prefs.imageProvider && prefs.autoArt }
-  const [original] = useState({prefs,provider})
+  const [original, setOriginal] = useState({prefs,provider})
   const dirty = nickname!==data.nickname || memory!==data.memory || provider!==original.provider || JSON.stringify(prefs)!==JSON.stringify(original.prefs)
-  if (config) return <ConnectionForm activate={activate} initial={config} models={models} cancel={() => configure(null)} saved={result => {
+
+  async function handleExport() {
+    setBackupBusy(true); setBackupMsg({ type: '', text: '' })
+    try {
+      const bundle = await exportLocalBackup()
+      const stamp = new Date().toISOString().slice(0, 10)
+      const link = document.createElement('a')
+      link.download = `Echo-备份-${user.username}-${stamp}.json`
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(bundle)], { type: 'application/json' }))
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000)
+      setBackupMsg({ type: 'ok', text: `已导出 ${bundle.state.threads.length} 段对话、${bundle.state.custom.length} 个自建角色和 ${bundle.art.length} 张相册图片。` })
+    } catch {
+      setBackupMsg({ type: 'error', text: '导出失败，请重试。' })
+    } finally { setBackupBusy(false) }
+  }
+
+  async function handleImport(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    if (!window.confirm('从备份恢复将覆盖当前账号在此浏览器中的本地对话、自建角色和相册，确定继续吗？')) return
+    setBackupBusy(true); setBackupMsg({ type: '', text: '' })
+    try {
+      const text = await file.text()
+      const restored = await importLocalBackup(JSON.parse(text), models)
+      onImportBackup?.(restored)
+      const nextPrefs = {
+        memoryProvider: restored.memoryProvider || '',
+        promptProvider: restored.promptProvider || '',
+        imageProvider: restored.imageProvider || '',
+        vectorProvider: restored.vectorProvider || '',
+        autoMemory: !!restored.autoMemory,
+        autoArt: !!restored.imageProvider && !!restored.autoArt,
+        artStyle: restored.artStyle || '日系动画，细腻光影，电影感构图',
+        threshold: restored.threshold || 24,
+      }
+      const nextProvider = restored.provider || ''
+      setName(restored.nickname)
+      setProvider(nextProvider)
+      setMemory(restored.memory || 16)
+      setPrefs(nextPrefs)
+      setOriginal({ prefs: nextPrefs, provider: nextProvider })
+      setBackupMsg({ type: 'ok', text: `恢复完成：已载入 ${restored.threads.length} 段对话与 ${restored.custom.length} 个自建角色（备份不含 API 密钥，如切换了账号请核对上方模型选择）。` })
+    } catch (err) {
+      setBackupMsg({ type: 'error', text: err.message || '导入失败，请确认备份文件有效。' })
+    } finally { setBackupBusy(false) }
+  }
+
+  if (subview === 'security') return <AccountSecurityDialog user={user} close={() => setSubview(null)}/>
+  if (subview === 'admin' && user.role === 'owner') return <AdminDialog close={() => setSubview(null)}/>
+  if (config) return <ConnectionForm activate={activate} initial={config} models={models} user={user} cancel={() => configure(null)} saved={result => {
       setModels(result.models)
       const added=result.models.find(m=>m.id===result.id)
       if (!added) {
@@ -248,6 +706,7 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
     e.preventDefault()
     if (nickname.trim()) submit({ nickname:nickname.trim(), provider, memory, ...prefs, autoArt:!!prefs.imageProvider && prefs.autoArt })
   }}>
+    <AccountCard user={user} openSecurity={() => setSubview('security')} openAdmin={() => setSubview('admin')}/>
     <label>我的昵称<input value={nickname} maxLength={24} required onChange={e => setName(e.target.value)}/></label>
     <div><h3>接口管理 · 点击文本模型设为聊天默认</h3>
       <div className="add-models">{[['qwen','官方直连'],['relay','自定义中转']].map(([kind,label]) =>
@@ -259,7 +718,7 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
         </button>
         {model.managed && <IconBtn label={`编辑接口 ${model.name}`} onClick={() => configure(model)}><Pencil size={16}/></IconBtn>}
       </div>)}</div>
-      {!provider && <p className="tip">{models.some(m=>m.purpose==='text') ? '点选上方的文本模型，然后保存设置。' : '先添加一个文本模型，即可和角色聊天。填写配置不会产生调用。'}</p>}
+      {!provider && <p className="tip">{models.some(m=>m.purpose==='text') ? '点选上方的文本模型，然后保存设置。' : '先添加一个你自己的文本模型，即可和角色聊天。填写配置不会产生调用。'}</p>}
     </div>
     <details className="pref-section">
       <summary><span>记忆与上下文</span><small>保留 {memory} 条{prefs.autoMemory && ' · 自动压缩'}{prefs.vectorProvider && ' · 向量检索'}</small><ChevronDown size={16}/></summary>
@@ -280,7 +739,17 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
       <label>默认画风<input maxLength={160} value={prefs.artStyle} onChange={e=>pref('artStyle',e.target.value)}/></label>
       <label className="toggle"><input type="checkbox" disabled={!prefs.imageProvider} checked={!!prefs.imageProvider && prefs.autoArt} onChange={e=>pref('autoArt',e.target.checked)}/>检测到转场时自动绘图（每轮至多一张）</label>
     </details>
-    <p className="tip">所选服务将收到相应用途的剧情、资料或绘图描述。自动压缩、向量检索和绘图会额外调用接口，可能产生费用。未填写密钥时仅使用本地功能。</p>
+    <details className="pref-section">
+      <summary><span>本地数据备份</span><small>导出或恢复当前账号记录</small><ChevronDown size={16}/></summary>
+      <p className="tip">对话、自建角色、世界存档与相册保存在当前浏览器的独立本地库中。清理浏览器缓存前可随时导出 JSON 备份。</p>
+      <div className="backup-actions">
+        <button type="button" className="secondary" disabled={backupBusy} onClick={handleExport}><Download size={15}/>导出备份</button>
+        <button type="button" className="secondary" disabled={backupBusy} onClick={() => importInputRef.current?.click()}><Upload size={15}/>导入恢复</button>
+        <input ref={importInputRef} type="file" hidden accept="application/json,.json" disabled={backupBusy} onChange={handleImport}/>
+      </div>
+      {backupMsg.text && <p className={backupMsg.type === 'error' ? 'error' : 'ok-note'} role={backupMsg.type === 'error' ? 'alert' : 'status'}>{backupMsg.text}</p>}
+    </details>
+    <p className="tip">所选服务将收到相应用途的剧情、资料或绘图描述。各账号的模型配置与密钥彼此隔离，自动压缩、向量检索和绘图可能产生额外费用。</p>
     <div className="actions"><CancelButton close={close}/><button className="primary" disabled={!nickname.trim()}>保存设置</button></div>
   </form></Dialog>
 }
@@ -305,3 +774,4 @@ export function ThreadDialog({thread,characters,close,remove,rename}) {
       <div className="actions"><button className="secondary" onClick={close}>取消</button><button className="delete" onClick={remove}>确认删除</button></div></>}
   </Dialog>
 }
+

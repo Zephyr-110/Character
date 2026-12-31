@@ -1,18 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { avatarAccent, defaultAccent, palettes, readingSettings, readingStyle } from '../src/reading.js'
+import { avatarAccent, defaultAccent, palettes, readingSettings, readingStyle, scenery, visibleScenery } from '../src/reading.js'
 
 test('old saves and invalid display values fall back without affecting other preferences', () => {
-  const defaults = { layout:'bubble', theme:'avatar', bubble:15, novel:18, background:35 }
+  const defaults = { layout:'bubble', theme:'avatar', bubble:15, novel:18, background:35, scenery:'harbor' }
   assert.deepEqual(readingSettings(), defaults)
-  assert.deepEqual(readingSettings({ layout:'bad', theme:'other', bubble:'20', novel:999, background:-1 }), defaults)
-  const saved = { layout:'novel', theme:'rose', bubble:14, novel:22, background:0 }
+  assert.deepEqual(readingSettings({ layout:'bad', theme:'other', bubble:'20', novel:999, background:-1, scenery:'unknown' }), defaults)
+  const saved = { layout:'novel', theme:'rose', bubble:14, novel:22, background:0, scenery:'plain' }
   assert.deepEqual(readingSettings(saved), saved)
   const color = palettes.find(p => p.id === 'rose').color
   assert.deepEqual(readingStyle(saved, '#abc123'), {'--mint':color, '--reading-size':'22px', '--wall-shade':'100%'})
   assert.equal(readingStyle({ ...saved, layout:'bubble' })['--reading-size'], '14px')
   assert.equal(readingStyle(defaults,'#abc123')['--mint'], '#abc123')
   assert.equal(readingStyle(defaults)['--mint'], defaultAccent)
+})
+
+test('backdrops respect old preferences, hidden images and per-thread album overrides', () => {
+  const old = readingSettings({ layout:'novel', theme:'rose', background:20 })
+  assert.equal(old.scenery, 'harbor')
+  assert.equal(old.layout, 'novel')
+  assert.equal(old.background, 20)
+  for (const {id} of scenery) {
+    const saved = readingSettings({ ...old, scenery:id })
+    assert.equal(saved.scenery, id)
+    assert.equal(visibleScenery(saved, { '--wall':'url(album)' }), undefined)
+    assert.equal(visibleScenery({ ...saved, background:0 }), undefined)
+    assert.equal(visibleScenery(saved), id === 'plain' ? undefined : id)
+  }
 })
 
 test('transparent, dark and neutral pixels do not drown out a colored portrait', () => {

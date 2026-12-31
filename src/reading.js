@@ -9,12 +9,25 @@ export const palettes = [
 ]
 export const defaultAccent = palettes.find(p => p.id === 'mint').color
 
+export const scenery = [
+  { id:'harbor', name:'星港' },
+  { id:'aurora', name:'极光' },
+  { id:'sakura', name:'暮樱' },
+  { id:'plain', name:'纯色' },
+]
+
+// A thread's album picture takes precedence without changing the global choice.
+export function visibleScenery(settings, wallpaper) {
+  if (!wallpaper && settings.background > 0 && settings.scenery !== 'plain') return settings.scenery
+}
+
 export function readingSettings(value) {
   const size = (n, fallback) => Number.isInteger(n) && n >= 14 && n <= 22 ? n : fallback
   return {
     layout: value?.layout === 'novel' ? 'novel' : 'bubble',
     theme: palettes.some(p => p.id === value?.theme) ? value.theme : 'avatar',
     bubble: size(value?.bubble, 15), novel: size(value?.novel, 18),
+    scenery: scenery.find(s => s.id === value?.scenery)?.id ?? 'harbor',
     background: Number.isInteger(value?.background) && value.background >= 0 && value.background <= 60 ? value.background : 35,
   }
 }

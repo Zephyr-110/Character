@@ -13,9 +13,9 @@ export async function probeService(port, request=fetch) {
   }
   try {
     if(!page.ok || !(await page.text()).includes('Echo · 角色聊天')) return 'occupied'
-    const models=await request(url+'api/models',options)
-    await models.body?.cancel()
-    return models.ok && models.headers.get('X-Echo-API')==='2' ? 'ready' : 'legacy'
+    const session=await request(url+'api/session',options)
+    await session.body?.cancel()
+    return session.ok && session.headers.get('X-Echo-API')==='3' ? 'ready' : 'legacy'
   } catch { return 'occupied' }
 }
 

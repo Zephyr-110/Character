@@ -5,3 +5,4 @@ dist/
 !.env.example
 *.log
 .echo-local/
+release/Echo-owner.zip
