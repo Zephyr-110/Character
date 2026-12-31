@@ -5,6 +5,8 @@ import { ArrowRight, BookOpen, Eye, ChevronLeft, ChevronRight, Compass, Dices, E
 import { categories, roster } from './characters'
 import { useCarousel, wrap } from './carousel'
 import { useDrawer } from './drawer'
+import { readingSettings } from './reading.js'
+import { SceneryLayer } from './scenery.jsx'
 import { scenarios } from './scenarios'
 import { chatProfile, preview } from './storage'
 
@@ -275,8 +277,10 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
     }
     setOrder(next); setBatch(n=>n+1)
   }
+  const appearance = readingSettings(data.reading)
+  const browseScene = appearance.scenery === 'plain' ? 'harbor' : appearance.scenery
   // Keep the sky visible until the sticky controls overlap the scrolling cards.
-  return <div className="browse" ref={browse}
+  return <div className="browse-shell"><SceneryLayer scene={browseScene} active={appearance.motion} variant="browse"/><div className="browse" ref={browse}
     onScroll={e => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 0)}><div className="container">
     <header className="topbar" ref={header}>
       <MenuBtn {...{ toggle, collapsed }}/><h2>{pages[page].label}</h2>
@@ -336,7 +340,7 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
         <IconBtn label={`删除与${c.name}的对话`} onClick={() => modal({ kind:'deleteThread', id:t.id })}><Trash2 size={17}/></IconBtn>
       </div>)}</div> : <div className="grid" key={batch+':'+tag}>{visible.map((c,i) => <Card order={i} key={c.id} {...{ c, favorite, openChat, favorites:data.favorites }}
         inspect={e => previewRole(e, c, modal)} edit={page === 'mine' && (() => modal({ kind: 'edit', c }))}/>)}</div>}
-  </div></div>
+  </div></div></div>
 }
 
 function HitPreview({text,query}) {

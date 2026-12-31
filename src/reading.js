@@ -29,6 +29,7 @@ export function readingSettings(value) {
     bubble: size(value?.bubble, 15), novel: size(value?.novel, 18),
     scenery: scenery.find(s => s.id === value?.scenery)?.id ?? 'harbor',
     background: Number.isInteger(value?.background) && value.background >= 0 && value.background <= 60 ? value.background : 35,
+    motion: value?.motion !== false,
   }
 }
 

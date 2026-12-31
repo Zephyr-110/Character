@@ -1,16 +1,18 @@
 import React, { useState } from 'react'
-import { BookOpen, Check, MessageCircle, Minus, Plus } from 'lucide-react'
+import { BookOpen, Check, MessageCircle, Minus, Plus, Sparkles } from 'lucide-react'
 import { Dialog } from './dialogs'
 import { IconBtn } from './discover'
 import { palettes, readingSettings, readingStyle, defaultAccent, scenery, visibleScenery } from './reading.js'
+import { SceneryLayer } from './scenery.jsx'
 
 export function Appearance({ settings, portraitColor, character, wallpaper, close, save }) {
   const [draft, setDraft] = useState(settings)
   const change = (key, value) => setDraft(old => ({ ...old, [key]:value }))
-  const { layout, theme, background } = draft
+  const { layout, theme, background, motion } = draft
   const size = draft[layout]
   const novel = layout === 'novel'
   const current = palettes.find(p => p.id === theme)
+  const previewScenery = visibleScenery(draft, wallpaper)
   return <Dialog title="聊天外观" close={close}>
     <div className="reading-panel" style={readingStyle(draft, portraitColor)}>
       <div className="layout-switch" role="group" aria-label="阅读模式">
@@ -18,7 +20,8 @@ export function Appearance({ settings, portraitColor, character, wallpaper, clos
         <button aria-pressed={novel} onClick={() => change('layout','novel')}><BookOpen size={17}/>小说模式</button>
       </div>
       <div className={`reading-preview ${novel ? 'novel' : ''} ${wallpaper ? 'has-art' : ''}`}
-        data-scenery={visibleScenery(draft, wallpaper)} style={wallpaper} aria-label="样式预览">
+        data-scenery={previewScenery} style={wallpaper} aria-label="样式预览">
+        <SceneryLayer scene={previewScenery} active={motion} variant="preview" compact/>
         <strong>{character?.name || '角色'}</strong>
         <p><em>窗外的雨停了。</em> 要去散散步吗？</p>
         {novel && <strong>我</strong>}
@@ -35,6 +38,10 @@ export function Appearance({ settings, portraitColor, character, wallpaper, clos
       {(wallpaper || draft.scenery !== 'plain') && <label className="wall-strength">背景可见度
         <input type="range" min="0" max="60" step="5" value={background} aria-label="背景可见度" onChange={e => change('background',Number(e.target.value))}/>
         <output>{background}%</output>
+      </label>}
+      {!wallpaper && draft.scenery !== 'plain' && background > 0 && <label className="toggle motion-toggle">
+        <input type="checkbox" checked={motion} onChange={e => change('motion', e.target.checked)}/>
+        <Sparkles size={15}/><span>动态背景光影（流星、极光、落樱与水波）</span>
       </label>}
       <div className="reading-row"><h3>主题色</h3><span>{current.name}</span></div>
       <div className="swatches" role="group" aria-label="主题色">

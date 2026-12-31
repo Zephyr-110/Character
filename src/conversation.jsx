@@ -5,6 +5,7 @@ import { useDrawer } from './drawer'
 import { recipients, retarget, withAnswer, previousAnswer, messageHits } from './interactions'
 import { Appearance } from './appearance'
 import { readingSettings, readingStyle, samplePortrait, visibleScenery } from './reading.js'
+import { SceneryLayer } from './scenery.jsx'
 import { ArrowDown, ArrowUp, ArrowLeft, Ellipsis, Palette, Plus, ChevronDown, CornerDownLeft, Copy, Check, MessageCirclePlus, PanelRight, Pencil, RotateCw, Brain, Images, WandSparkles, GitBranch, BookOpen, Play, Scan, Film, Settings,
   SendHorizontal, Square, Trash2, UserRound, Volume2, VolumeX, X, Sparkles } from 'lucide-react'
 import { Portrait, HeartBtn, IconBtn, ScenarioCard } from './discover'
@@ -515,9 +516,11 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
     disabled={busy || (title==='续聊一轮' && continuation.missing) || (['旁白','续聊一轮'].includes(title) && (savingPaused || !messages.length || !!invalidGroup))}>
     <Icon size={15}/>{title}{title==='续聊一轮' && <small>{continuation.missing?'请重新选人':continuation.label}</small>}
   </button>)
+  const activeScenery = visibleScenery(reading, wallpaper)
   return <div className={`room ${immersive?'immersive':''}`} aria-busy={busy}>
     <div className={`chat-main ${reading.layout === 'novel' ? 'novel' : ''} ${wallpaper?'has-art':''}`}
-      data-scenery={visibleScenery(reading, wallpaper)} style={{ ...style, ...wallpaper }}>
+      data-scenery={activeScenery} style={{ ...style, ...wallpaper }}>
+      <SceneryLayer scene={activeScenery} active={reading.motion} variant="chat"/>
       <header className="chat-head">
         <IconBtn label="返回" onClick={back}><ArrowLeft size={21}/></IconBtn>
         <div className="chat-name"><Portrait c={c} onReady={portraitLoaded}/><b>{thread.title || c.name}</b></div>

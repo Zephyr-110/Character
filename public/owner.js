@@ -151,4 +151,68 @@ registerForm.onsubmit = async e => {
   }
 }
 
+function startSky() {
+  const canvas = document.querySelector('#sky')
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
+  if (!canvas || reduced.matches) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  let w = 0, h = 0, stars = [], meteors = [], next = 1.2, frame = 0, last = 0, elapsed = 0
+  const rand = (a, b) => a + Math.random() * (b - a)
+  function resize() {
+    w = Math.max(1, innerWidth); h = Math.max(1, innerHeight)
+    const dpr = Math.min(devicePixelRatio || 1, 1.5)
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    const count = Math.min(85, Math.max(36, Math.round((w * h) / 16000)))
+    stars = Array.from({ length: count }, () => ({
+      x: Math.random(), y: Math.random(), r: rand(0.6, 1.8),
+      base: rand(0.25, 0.78), speed: rand(0.8, 2.2), phase: rand(0, Math.PI * 2),
+      color: Math.random() < 0.35 ? '#c6e6ff' : Math.random() < 0.55 ? '#e4d4ff' : '#ffffff',
+    }))
+  }
+  function tick(now) {
+    if (document.hidden || reduced.matches) { frame = 0; return }
+    const dt = last ? Math.min((now - last) / 1000, 0.05) : 0.016
+    last = now; elapsed += dt
+    ctx.clearRect(0, 0, w, h)
+    for (const s of stars) {
+      ctx.globalAlpha = Math.max(0.08, Math.min(0.95, s.base + Math.sin(elapsed * s.speed + s.phase) * 0.32))
+      ctx.fillStyle = s.color
+      ctx.beginPath(); ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2); ctx.fill()
+    }
+    next -= dt
+    if (next <= 0 && meteors.length < 2) {
+      const ang = (152 + rand(-6, 6)) * (Math.PI / 180)
+      const spd = rand(0.32, 0.52)
+      meteors.push({ x: rand(0.25, 0.98), y: rand(0.04, 0.35), vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, len: rand(0.09, 0.16), life: 0, max: rand(0.9, 1.4) })
+      next = rand(1.8, 4.2)
+    }
+    for (let i = meteors.length - 1; i >= 0; i--) {
+      const m = meteors[i]
+      m.life += dt; m.x += m.vx * dt; m.y += m.vy * dt
+      if (m.life >= m.max || m.x < -0.2 || m.y > 0.9) { meteors.splice(i, 1); continue }
+      const p = m.life / m.max
+      const fade = p < 0.2 ? p / 0.2 : Math.pow(1 - (p - 0.2) / 0.8, 1.35)
+      const hx = m.x * w, hy = m.y * h, sc = Math.min(w, h)
+      const mag = Math.hypot(m.vx, m.vy)
+      const tx = hx - (m.vx / mag) * m.len * sc, ty = hy - (m.vy / mag) * m.len * sc
+      const g = ctx.createLinearGradient(hx, hy, tx, ty)
+      g.addColorStop(0, `rgba(255,255,255,${0.9 * fade})`)
+      g.addColorStop(0.3, `rgba(145,241,213,${0.48 * fade})`)
+      g.addColorStop(1, 'rgba(145,241,213,0)')
+      ctx.globalAlpha = 1; ctx.strokeStyle = g; ctx.lineWidth = 1.6; ctx.lineCap = 'round'
+      ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(tx, ty); ctx.stroke()
+    }
+    ctx.globalAlpha = 1
+    frame = requestAnimationFrame(tick)
+  }
+  const run = () => { if (!frame && !document.hidden && !reduced.matches) { last = 0; frame = requestAnimationFrame(tick) } }
+  resize()
+  addEventListener('resize', resize)
+  document.addEventListener('visibilitychange', () => document.hidden ? (cancelAnimationFrame(frame), frame = 0) : run())
+  run()
+}
+
+startSky()
 start()

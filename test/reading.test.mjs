@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { avatarAccent, defaultAccent, palettes, readingSettings, readingStyle, scenery, visibleScenery } from '../src/reading.js'
 
 test('old saves and invalid display values fall back without affecting other preferences', () => {
-  const defaults = { layout:'bubble', theme:'avatar', bubble:15, novel:18, background:35, scenery:'harbor' }
+  const defaults = { layout:'bubble', theme:'avatar', bubble:15, novel:18, background:35, scenery:'harbor', motion:true }
   assert.deepEqual(readingSettings(), defaults)
-  assert.deepEqual(readingSettings({ layout:'bad', theme:'other', bubble:'20', novel:999, background:-1, scenery:'unknown' }), defaults)
-  const saved = { layout:'novel', theme:'rose', bubble:14, novel:22, background:0, scenery:'plain' }
+  assert.deepEqual(readingSettings({ layout:'bad', theme:'other', bubble:'20', novel:999, background:-1, scenery:'unknown', motion:'no' }), defaults)
+  const saved = { layout:'novel', theme:'rose', bubble:14, novel:22, background:0, scenery:'plain', motion:false }
   assert.deepEqual(readingSettings(saved), saved)
   const color = palettes.find(p => p.id === 'rose').color
   assert.deepEqual(readingStyle(saved, '#abc123'), {'--mint':color, '--reading-size':'22px', '--wall-shade':'100%'})

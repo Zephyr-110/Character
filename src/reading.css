@@ -7,18 +7,66 @@
 }
 /* Only the chosen panorama is loaded until the gallery opens. Keep the artwork
    on the non-scrolling parent, with one shared crop and shade for the preview. */
-[data-scenery="harbor"] { --landscape:url('./scenery/harbor.webp') }
-[data-scenery="aurora"] { --landscape:url('./scenery/aurora.webp') }
-[data-scenery="sakura"] { --landscape:url('./scenery/sakura.webp') }
-.chat-main,.reading-preview { background-color:var(--ink) }
-:is(.chat-main,.reading-preview)[data-scenery] {
-  --shade:var(--wall-shade);
+[data-scenery="harbor"],[data-scene="harbor"] { --landscape:url('./scenery/harbor.webp') }
+[data-scenery="aurora"],[data-scene="aurora"] { --landscape:url('./scenery/aurora.webp') }
+[data-scenery="sakura"],[data-scene="sakura"] { --landscape:url('./scenery/sakura.webp') }
+.chat-main,.reading-preview { background-color:var(--ink); position:relative; isolation:isolate }
+.reading-preview { overflow:hidden }
+:is(.chat-main,.reading-preview)[data-scenery] { --shade:var(--wall-shade) }
+:is(.chat-main,.reading-preview).novel[data-scenery] { --shade:calc(50% + var(--wall-shade) / 2) }
+
+.scenery-layer { position:absolute; inset:0; z-index:-1; overflow:hidden; pointer-events:none; border-radius:inherit }
+.scenery-art,.scenery-veil,.scenery-canvas { position:absolute; inset:0; width:100%; height:100% }
+.scenery-art {
+  inset:-3.5%; width:107%; height:107%;
+  background:var(--landscape) 59% 50% / cover no-repeat var(--ink);
+  transform-origin:56% 48%;
+}
+.scenery-layer.animated .scenery-art {
+  animation:scenery-drift 34s ease-in-out infinite alternate;
+  will-change:transform;
+}
+.scenery-layer[data-scene="sakura"].animated .scenery-art {
+  animation:scenery-sway 28s ease-in-out infinite alternate;
+}
+@keyframes scenery-drift {
+  0% { transform:scale(1) translate3d(0,0,0) }
+  50% { transform:scale(1.035) translate3d(-1.1%,-0.6%,0) }
+  100% { transform:scale(1.018) translate3d(1%,0.7%,0) }
+}
+@keyframes scenery-sway {
+  0% { transform:scale(1.01) translate3d(-0.6%,0,0) rotate(-.22deg) }
+  50% { transform:scale(1.038) translate3d(0.8%,-0.5%,0) rotate(.22deg) }
+  100% { transform:scale(1.015) translate3d(-0.4%,0.6%,0) rotate(-.15deg) }
+}
+.scenery-veil {
   background:
     linear-gradient(#0c10273b,transparent 25% 70%,#080c1dad 94%,#090d1ff5),
-    linear-gradient(rgb(8 12 31 / var(--shade)) 0 0),
-    var(--landscape) 59% 50% / cover no-repeat var(--ink);
+    linear-gradient(rgb(8 12 31 / var(--shade, 65%)) 0 0);
 }
-:is(.chat-main,.reading-preview).novel[data-scenery] { --shade:calc(50% + var(--wall-shade) / 2) }
+.scenery-browse .scenery-veil {
+  background:
+    radial-gradient(ellipse 62% 70% at 5% 8%,#3c337754,transparent),
+    radial-gradient(ellipse 70% 64% at 96% 9%,#1464854f,transparent),
+    linear-gradient(#0d11223d,#0e1026b8 41%,#0f1125e3 70%,#0b0e21e0);
+}
+.browse-shell:has(.empty) .scenery-browse .scenery-veil {
+  background:linear-gradient(#0b0e2354,#0b1026ad 44%,#0b10266e 70%,#080c20b8);
+}
+.scenery-canvas {
+  display:block;
+  mix-blend-mode:screen;
+  opacity:calc(38% + (100% - var(--shade, 65%)) * 0.92);
+}
+.scenery-canvas.soft { mix-blend-mode:normal }
+.scenery-browse .scenery-canvas { opacity:.8 }
+.scenery-preview .scenery-canvas { opacity:calc(44% + (100% - var(--shade, 65%)) * 0.85) }
+.reading-panel .motion-toggle { margin:0 0 14px; font-size:13px; color:#d2d6e8 }
+.reading-panel .motion-toggle svg { color:var(--mint); flex:none }
+@media(prefers-reduced-motion:reduce) {
+  .scenery-layer.animated .scenery-art { animation:none!important }
+  .scenery-canvas { display:none }
+}
 .chat-main[data-scenery] :is(.chat-intro,.speaker,.suggestions small,.studio-tools button),
 .reading-preview[data-scenery] strong { text-shadow:0 1px 4px #060819,0 0 14px #080a21 }
 .chat-main[data-scenery] .chat-intro { background:radial-gradient(ellipse 46% 49%,#0b102743,transparent) }
