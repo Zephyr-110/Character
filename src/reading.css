@@ -130,6 +130,10 @@
   background:none; color:#e5e4e0; width:auto; padding:0; margin:0; border-radius:0; grid-column:1/-1; backdrop-filter:none;
 }
 .chat-main.novel .message .bubble em,.reading-preview.novel p em,.chat-main.novel .narration .bubble { color:#b3b7c0; font-style:normal }
+.chat-main.novel .message-action,.reading-preview.novel .message-action { color:#aeb5c2; font-size:.92em; letter-spacing:.01em }
+.chat-main.novel .message-thought,.reading-preview.novel .message-thought { color:#c4b5dc; font-style:italic; font-size:.94em }
+.reading-preview:not(.novel) .message-action { color:#a9aebb; font-size:.94em }
+.reading-preview:not(.novel) .message-thought { color:#b7a9d3; font-size:.94em }
 .novel .narration .speaker { color:#adb3bd }
 .novel .message-buttons { grid-column:1/-1; justify-content:flex-start; gap:6px; margin-top:9px; flex-wrap:wrap }
 .novel .message:not(.expanded) .message-buttons { display:none }

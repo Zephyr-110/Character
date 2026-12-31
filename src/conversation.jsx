@@ -14,16 +14,24 @@ import { requestChat, pictures, updateAlbum } from './storage'
 import { mentionAt, insertMention } from './mentions'
 import { ArtStudio, Journal } from './studio'
 import { narrator, storyOf, direct, recall, narrate, compress, compressionRange, generate, changeOfScene, scenePrompt } from './story'
+import { parseMessage, plainMessageText, speechMessageText } from './message-format.js'
 
-function highlight(text, query) {
+function highlight(text, query, prefix='hit') {
   if (!query) return text
   const parts = [], lower = text.toLowerCase()
-  let start = 0
+  let start = 0, count = 0
   for (let i=lower.indexOf(query);i!==-1;i=lower.indexOf(query,start)) {
-    parts.push(text.slice(start,i), <mark key={i}>{text.slice(i,i+query.length)}</mark>)
+    parts.push(text.slice(start,i), <mark key={`${prefix}-${count++}`}>{text.slice(i,i+query.length)}</mark>)
     start = i+query.length
   }
   return [...parts,text.slice(start)]
+}
+
+function renderMessage(text, hit) {
+  return parseMessage(text).map((part, index) => {
+    const content = highlight(part.text, hit, `part-${index}`)
+    return <span key={`${part.type}-${index}`} className={`message-segment message-${part.type}`}>{content}</span>
+  })
 }
 
 function Message({ text, user, c, onRetry, pending, speaker, actions, voices, hit, interrupted }) {
@@ -37,21 +45,22 @@ function Message({ text, user, c, onRetry, pending, speaker, actions, voices, hi
     document.addEventListener('click',outside)
     return ()=>document.removeEventListener('click',outside)
   },[more])
-  const content = useMemo(() => text.includes('*')
-    ? text.split(/(\*[^*\n]+\*)/g).map((s, i) => i%2 ? <em key={i}>{highlight(s.slice(1,-1),hit)}</em> : highlight(s,hit))
-    : highlight(text,hit), [text,hit])
+  const content = useMemo(() => text ? renderMessage(text, hit) : null, [text,hit])
+  const readable = useMemo(() => plainMessageText(text), [text])
   const [copied, setCopied] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const [notice, setNotice] = useState('')
   async function copy() {
-    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1600) }
+    try { await navigator.clipboard.writeText(readable); setCopied(true); setTimeout(() => setCopied(false), 1600) }
     catch { warn('复制失败，请选中文字复制。') }
   }
   function warn(s) { setNotice(s); setTimeout(() => setNotice(''), 3000) }
   function speak() {
     speechSynthesis.cancel()
     if (speaking) { setSpeaking(false); return }
-    const speech = new SpeechSynthesisUtterance(text.replaceAll('*', ''))
+    const spoken = speechMessageText(text)
+    if (!spoken) { warn('这条消息没有可朗读的台词。'); return }
+    const speech = new SpeechSynthesisUtterance(spoken)
     speech.lang = 'zh-CN'
     speech.onend = () => setSpeaking(false)
     speech.onerror = e => {

@@ -23,7 +23,7 @@ export function Appearance({ settings, portraitColor, character, wallpaper, clos
         data-scenery={previewScenery} style={wallpaper} aria-label="样式预览">
         <SceneryLayer scene={previewScenery} active={motion} variant="preview" compact/>
         <strong>{character?.name || '角色'}</strong>
-        <p><em>窗外的雨停了。</em> 要去散散步吗？</p>
+        <p><span className="message-action">窗外的雨停了。</span> 要去散散步吗？</p>
         {novel && <strong>我</strong>}
         <p>好，走河边那条路吧。</p>
       </div>

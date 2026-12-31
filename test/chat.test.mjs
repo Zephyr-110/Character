@@ -18,6 +18,8 @@ test('each role has a system prompt, without serializing images or credentials',
     const data = prepare({ ...input, character }, provider)
     assert.ok(data.messages[0].content.includes(character.name))
     assert.ok(data.messages[0].content.includes(input.nickname))
+    assert.ok(data.messages[0].content.includes('〔〕'))
+    assert.ok(data.messages[0].content.includes('思维链'))
     assert.ok(!JSON.stringify(data).includes(character.image))
     assert.ok(!JSON.stringify(data).includes(provider.key))
     assert.equal(data.messages.at(-1).content, '晚上好')

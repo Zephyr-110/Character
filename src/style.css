@@ -233,6 +233,11 @@ main { flex:1; min-width:0; height:100%; overflow:clip }
 .message .content { min-width:0; max-width:79% }
 .bubble { font-size:15px; line-height:1.8; padding:12px 17px; background:#222429; border-radius:4px 17px 17px; white-space:pre-wrap; overflow-wrap:anywhere; color:#e9eaef }
 .bubble em { color:#a4a7b4; font-size:.96em; font-style:normal }
+.message-action,.message-thought { font-family:var(--book-font,'Source Han Serif SC','Songti SC','Noto Serif CJK SC','SimSun',serif); font-size:.94em; letter-spacing:.012em }
+.message-action { color:#a4aab8 }
+.message-thought { color:#b8acd2; font-style:italic }
+.from-me .message-action { color:#536b61 }
+.from-me .message-thought { color:#6d607b }
 .from-me { flex-direction:row-reverse }
 .from-me .bubble { color:#142a23; background:var(--mint); border-radius:17px 4px 17px 17px }
 .from-me .bubble em { color:#31574e }

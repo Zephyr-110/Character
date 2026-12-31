@@ -1,6 +1,7 @@
 import { api } from './session.js'
 import { roster } from './characters.js'
 import { resolveMentions } from './mentions.js'
+import { previewMessageText } from './message-format.js'
 
 const storageKey = 'echo.chat.v1'
 let storageScope = { dbName: 'echo.studio', legacyMigrate: true, defaultNickname: '漫游者' }
@@ -215,7 +216,7 @@ export function chatProfile(t, characters) {
 export function preview(t) {
   const m = t.messages.at(-1)
   if (!m) return t.group?.scene || '邀请大家说点什么吧'
-  return (m.speaker ? `${m.speaker}：` : '') + m.content.replaceAll('*','')
+  return (m.speaker ? `${m.speaker}：` : '') + previewMessageText(m.content)
 }
 
 export function groupQueue(members, text, target) {
