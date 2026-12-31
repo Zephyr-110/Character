@@ -16,6 +16,8 @@ const regPassword = document.querySelector('#reg-password')
 const regConfirm = document.querySelector('#reg-confirm')
 const regRemember = document.querySelector('#reg-remember')
 const retry = document.querySelector('#retry')
+const statusChip = document.querySelector('#status-chip')
+const statusLabel = document.querySelector('#status-label')
 
 const params = new URLSearchParams(location.search)
 const initialInvite = (params.get('invite') || '').trim()
@@ -25,6 +27,13 @@ if (initialInvite) {
 }
 
 let mode = initialInvite ? 'register' : 'login'
+
+function setStatus(kind, label) {
+  if (!statusChip || !statusLabel) return
+  statusChip.classList.toggle('is-ready', kind === 'ready')
+  statusChip.classList.toggle('is-error', kind === 'error')
+  statusLabel.textContent = label
+}
 
 function switchMode(next, focus = true) {
   mode = next
@@ -69,13 +78,16 @@ async function session() {
 }
 
 async function start() {
+  setStatus('pending', '连接中')
   try {
     const state = await session()
     if (state.authenticated) return location.replace('/')
     if (!state.configured) throw Error('站主尚未初始化。请在服务器项目目录运行 npm run owner:init，设置密码后重新检查。')
+    setStatus('ready', '服务在线')
     tabs.hidden = false
     switchMode(mode, true)
   } catch (e) {
+    setStatus('error', '连接异常')
     message.textContent = e instanceof TypeError ? '无法连接 Echo，请检查网络或服务。' : e.message
     retry.hidden = false
   }
@@ -88,6 +100,7 @@ loginForm.onsubmit = async e => {
   const submit = loginForm.querySelector('[type=submit]')
   if (submit.disabled || loginForm.hidden) return
   submit.disabled = true
+  setStatus('pending', '验证中')
   submit.textContent = '正在登录…'
   loginError.textContent = ''
   try {
@@ -107,7 +120,9 @@ loginForm.onsubmit = async e => {
     password.value = ''
     location.replace('/')
   } catch (e) {
-    loginError.textContent = e instanceof TypeError ? '无法连接 Echo，请重试。' : e.message
+    const offline = e instanceof TypeError
+    setStatus(offline ? 'error' : 'ready', offline ? '连接异常' : '服务在线')
+    loginError.textContent = offline ? '无法连接 Echo，请重试。' : e.message
     password.select()
     submit.textContent = '登录 Echo →'
     submit.disabled = false
@@ -125,6 +140,7 @@ registerForm.onsubmit = async e => {
     return
   }
   submit.disabled = true
+  setStatus('pending', '创建中')
   submit.textContent = '正在注册…'
   try {
     const res = await fetch('/api/register', {
@@ -145,7 +161,9 @@ registerForm.onsubmit = async e => {
     regConfirm.value = ''
     location.replace('/')
   } catch (e) {
-    registerError.textContent = e instanceof TypeError ? '无法连接 Echo，请重试。' : e.message
+    const offline = e instanceof TypeError
+    setStatus(offline ? 'error' : 'ready', offline ? '连接异常' : '服务在线')
+    registerError.textContent = offline ? '无法连接 Echo，请重试。' : e.message
     submit.textContent = '注册并进入 Echo →'
     submit.disabled = false
   }
