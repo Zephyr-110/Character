@@ -3,7 +3,7 @@ import { mkdirSync, unlinkSync, writeFileSync, readFileSync, existsSync } from '
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ChatError } from './connections.mjs'
-import { defaultClock, normalizeClock, advanceClock, applyClockPreset, formatClock } from './world-clock.mjs'
+import { defaultClock, normalizeClock, advanceClock, applyClockPreset, formatClock, resolveClockUpdate } from './world-clock.mjs'
 import { parseWorldPack } from './world-import.mjs'
 
 const parseJson = (raw, fallback) => {
@@ -954,18 +954,12 @@ export function openWorldStore(directory, options = {}) {
         } else if (op === 'set_clock' || op === 'advance_clock') {
           const cur = db.prepare('SELECT clock_json FROM worlds WHERE id = ? AND user_id = ?').get(worldId, user.userId)
           const curClock = normalizeClock(parseJson(cur.clock_json, defaultClock()))
-          let nextClock = curClock
-          if (op === 'advance_clock') {
-            nextClock = data.preset
-              ? applyClockPreset(curClock, data.preset)
-              : advanceClock(curClock, Number(data.deltaMinutes ?? data.minutes ?? 0))
-          } else {
-            nextClock = data.preset
-              ? applyClockPreset(curClock, data.preset)
-              : normalizeClock({ ...curClock, ...data })
+          const { clock: nextClock, recognized } = resolveClockUpdate(curClock, op, data, rawOp.summary)
+          if (!recognized) {
+            throw new ChatError('未能识别目标时间格式，请重新指定具体时间或推进时长。', 400)
           }
           db.prepare('UPDATE worlds SET clock_json = ? WHERE id = ? AND user_id = ?').run(JSON.stringify(nextClock), worldId, user.userId)
-          applied.push(rawOp.summary || `世界时间调整为 ${formatClock(nextClock)}`)
+          applied.push(`世界时间调整为 ${formatClock(nextClock)}`)
         } else if (op === 'upsert_character') {
           const existingId = data.id ? resolveCharRef(worldId, user.userId, data.id)
             : data.name ? resolveCharRef(worldId, user.userId, data.name) : ''

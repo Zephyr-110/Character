@@ -9,6 +9,17 @@ const QUICK_PROMPTS = [
   '调整角色说话风格，更日常松弛一点。',
 ]
 
+function renderDirectorText(text = '') {
+  const str = String(text || '')
+  const parts = str.split(/(\*\*[^*\n]+?\*\*)/g)
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={i}>{part.slice(2, -2)}</strong>
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>
+  })
+}
+
 export function DirectorPanel({
   world,
   scene,
@@ -124,7 +135,7 @@ export function DirectorPanel({
       </div>}
       {history.map(m => <div key={m.id} className={`dir-msg ${m.role}`}>
         <span className="dir-role">{m.role === 'user' ? '你' : '上帝助手'}</span>
-        <div className="dir-bubble">{m.content}</div>
+        <div className="dir-bubble">{renderDirectorText(m.content)}</div>
       </div>)}
 
       {lastFeedback?.applied?.length > 0 && <div className="dir-applied" role="status">

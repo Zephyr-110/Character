@@ -66,14 +66,118 @@ export function advanceClock(raw, deltaMinutes = 0) {
 
 export function applyClockPreset(raw, preset) {
   const c = normalizeClock(raw)
-  if (preset === 'next_morning') {
+  const p = String(preset || '').trim()
+  if (!p) return c
+  const rel = p.match(/^\+?(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$/i)
+  if (rel) {
+    const n = Number(rel[1])
+    const unit = rel[2].toLowerCase()
+    const mins = unit.startsWith('d') ? n * 1440 : unit.startsWith('h') ? n * 60 : n
+    return advanceClock(c, mins)
+  }
+  if (p === 'next_morning' || p === 'tomorrow_morning' || /次日早|次日清晨|明天早|第二天早|明早/.test(p)) {
     const nextDay = advanceClock({ ...c, hour: 8, minute: 0 }, 24 * 60)
     return { ...nextDay, hour: 8, minute: 0 }
   }
-  if (preset === 'noon') return { ...c, hour: 12, minute: 0 }
-  if (preset === 'evening') return { ...c, hour: 19, minute: 0 }
-  if (preset === 'night') return { ...c, hour: 22, minute: 30 }
+  if (p === 'morning' || /^(?:早上|清晨|上午)$/.test(p)) return { ...c, hour: 8, minute: 30 }
+  if (p === 'noon' || /中午|正午/.test(p)) return { ...c, hour: 12, minute: 0 }
+  if (p === 'afternoon' || /下午/.test(p)) return { ...c, hour: 15, minute: 0 }
+  if (p === 'evening' || /傍晚|晚上/.test(p)) return { ...c, hour: 19, minute: 0 }
+  if (p === 'night' || /深夜|夜里|午夜/.test(p)) return { ...c, hour: 22, minute: 30 }
   return c
+}
+
+function parseClockStrings(base, data = {}) {
+  const merged = { ...base }
+  let matched = false
+  const dateSources = [data.datetime, data.iso, data.target, data.value, data.clock, data.date, data.label]
+    .filter(v => typeof v === 'string' && v.trim())
+  for (const s of dateSources) {
+    const fullMatches = [...s.matchAll(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号]?(?:[\sT]+(\d{1,2})[:：](\d{1,2}))?/g)]
+    const full = fullMatches.at(-1)
+    if (full) {
+      merged.year = Number(full[1])
+      merged.month = Number(full[2])
+      merged.day = Number(full[3])
+      if (full[4] !== undefined) merged.hour = Number(full[4])
+      if (full[5] !== undefined) merged.minute = Number(full[5])
+      matched = true
+      break
+    }
+    const mdMatches = [...s.matchAll(/(\d{1,2})[-/月](\d{1,2})[日号]?(?:[\sT]+(\d{1,2})[:：](\d{1,2}))?/g)]
+    const md = mdMatches.at(-1)
+    if (md) {
+      merged.month = Number(md[1])
+      merged.day = Number(md[2])
+      if (md[3] !== undefined) merged.hour = Number(md[3])
+      if (md[4] !== undefined) merged.minute = Number(md[4])
+      matched = true
+      break
+    }
+  }
+  const timeSources = [data.time, data.datetime, data.iso, data.target, data.value, data.clock, data.label]
+    .filter(v => typeof v === 'string' && v.trim())
+  for (const s of timeSources) {
+    const hmMatches = [...s.matchAll(/(?:^|[\sT早晚午夜上中下])(\d{1,2})[:：](\d{1,2})(?!\d)/g)]
+    const hm = hmMatches.at(-1)
+    if (hm) {
+      merged.hour = Number(hm[1])
+      merged.minute = Number(hm[2])
+      matched = true
+      break
+    }
+  }
+  return { clock: normalizeClock(merged), matched }
+}
+
+/**
+ * Forgiving clock updater shared by manual UI, God Agent, and turn deltas.
+ * Accepts numeric fields, presets (English/Chinese/relative), string date/time,
+ * and delta minutes/hours/days.
+ */
+export function resolveClockUpdate(curClock, op, data = {}, fallbackHint = '') {
+  const cur = normalizeClock(curClock)
+  const d = data && typeof data === 'object' ? data : {}
+
+  if (typeof d.preset === 'string' && d.preset.trim()) {
+    const next = applyClockPreset(cur, d.preset)
+    return { clock: next, recognized: true }
+  }
+
+  const deltaMins =
+    (Number.isFinite(Number(d.deltaMinutes)) ? Number(d.deltaMinutes) : 0)
+    + (Number.isFinite(Number(d.minutes)) ? Number(d.minutes) : 0)
+    + (Number.isFinite(Number(d.deltaHours)) ? Number(d.deltaHours) * 60 : 0)
+    + (Number.isFinite(Number(d.hours)) ? Number(d.hours) * 60 : 0)
+    + (Number.isFinite(Number(d.deltaDays)) ? Number(d.deltaDays) * 1440 : 0)
+    + (Number.isFinite(Number(d.days)) ? Number(d.days) * 1440 : 0)
+
+  if (deltaMins !== 0) {
+    return { clock: advanceClock(cur, deltaMins), recognized: true }
+  }
+
+  const hasNumericField = ['year', 'month', 'day', 'hour', 'minute'].some(k => d[k] !== undefined && Number.isFinite(Number(d[k])))
+    || typeof d.era === 'string'
+    || typeof d.autoAdvance === 'boolean'
+  if (hasNumericField) {
+    return { clock: normalizeClock({ ...cur, ...d }), recognized: true }
+  }
+
+  const fromStr = parseClockStrings(cur, d)
+  if (fromStr.matched) {
+    return { clock: fromStr.clock, recognized: true }
+  }
+
+  // Fallback: check natural preset phrasing in `data.time`/`data.target`/`fallbackHint`
+  for (const hint of [d.time, d.target, d.to, d.text, fallbackHint]) {
+    if (typeof hint !== 'string' || !hint.trim()) continue
+    const fromHintStr = parseClockStrings(cur, { label: hint })
+    if (fromHintStr.matched) return { clock: fromHintStr.clock, recognized: true }
+    const viaPreset = applyClockPreset(cur, hint)
+    if (JSON.stringify(viaPreset) !== JSON.stringify(cur)) return { clock: viaPreset, recognized: true }
+  }
+
+  return { clock: cur, recognized: false }
 }
 
 /**

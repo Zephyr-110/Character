@@ -306,7 +306,11 @@ export async function streamText(payload,signal,update=()=>{}) {
     for (const line of lines) {
       const item = JSON.parse(line)
       if (item.error) throw Error(item.error)
-      if (item.done) return text
+      if (item.done) {
+        // Drain final EOF so Chromium doesn't log spurious net::ERR_ABORTED.
+        await reader.read().catch(() => {})
+        return text
+      }
       text += item.text
       update(text)
     }

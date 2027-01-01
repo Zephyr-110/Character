@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { openWorldStore } from '../world-store.mjs'
 import { parseWorldPack } from '../world-import.mjs'
-import { formatClock, advanceClock, applyClockPreset, defaultClock } from '../world-clock.mjs'
+import { formatClock, advanceClock, applyClockPreset, defaultClock, resolveClockUpdate } from '../world-clock.mjs'
 import { buildWorldDossier, parseGodResponse, runGodTurn } from '../god-agent.mjs'
 import { createEchoServer } from '../server.mjs'
 import { setOwnerPassword } from '../auth.mjs'
@@ -32,7 +32,7 @@ async function makeStore(t, options = {}) {
   return store
 }
 
-test('world-clock: formatting, arithmetic, and presets stay consistent', () => {
+test('world-clock: formatting, arithmetic, presets, and forgiving God clock updates stay consistent', () => {
   const base = defaultClock()
   assert.equal(formatClock(base), '2026年5月12日 周二 19:30')
   const later = advanceClock(base, 45)
@@ -42,6 +42,27 @@ test('world-clock: formatting, arithmetic, and presets stay consistent', () => {
   assert.equal(nextMorning.day, 13)
   assert.equal(nextMorning.hour, 8)
   assert.equal(nextMorning.minute, 0)
+
+  // Relative presets used by WorldClockDialog (+15m, +1h, +1d)
+  assert.equal(applyClockPreset(base, '+15m').minute, 45)
+  assert.equal(applyClockPreset(base, '+1h').hour, 20)
+  assert.equal(applyClockPreset(base, '+1d').day, 13)
+
+  // Forgiving God op payloads: string date+time, datetime, summary hint, and rejection of empty payload
+  const fromDateTime = resolveClockUpdate(base, 'set_clock', { date: '2026-05-13', time: '08:15' })
+  assert.equal(fromDateTime.recognized, true)
+  assert.equal(fromDateTime.clock.day, 13)
+  assert.equal(fromDateTime.clock.hour, 8)
+  assert.equal(fromDateTime.clock.minute, 15)
+
+  const fromSummary = resolveClockUpdate(base, 'set_clock', {}, '世界时间从5月12日周二晚跳到5月13日周三早上08:00')
+  assert.equal(fromSummary.recognized, true)
+  assert.equal(fromSummary.clock.day, 13)
+  assert.equal(fromSummary.clock.hour, 8)
+  assert.equal(fromSummary.clock.minute, 0)
+
+  const empty = resolveClockUpdate(base, 'set_clock', {})
+  assert.equal(empty.recognized, false)
 })
 
 test('world-store: strict per-user and per-world isolation + optimistic concurrency', async t => {
@@ -233,6 +254,11 @@ test('world-import: parses both JSON and Markdown world packs and creates isolat
   const parsed = parseWorldPack(md)
   assert.equal(parsed.world.name, '周末老宅')
   assert.equal(parsed.world.clock.month, 6)
+  assert.equal(parsed.world.clock.hour, 18)
+  assert.equal(parsed.world.clock.minute, 0)
+  const parsedHalfHour = parseWorldPack('# 测试时间\n\n## 初始时间\n2026-05-12 19:30\n\n## 人物\n### 甲\n设定：测试')
+  assert.equal(parsedHalfHour.world.clock.hour, 19)
+  assert.equal(parsedHalfHour.world.clock.minute, 30)
   assert.equal(parsed.characters.length, 2)
   assert.equal(parsed.relations.length, 2)
   assert.equal(parsed.memories.length, 2)

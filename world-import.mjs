@@ -76,7 +76,7 @@ function splitPipe(line) {
 
 function parseDateTime(raw) {
   const s = String(raw || '').trim()
-  const m = s.match(/(\d{1,4})[-/年](\d{1,2})[-/月](\d{1,2})[日号\s]*?(?:(\d{1,2}):(\d{1,2}))?/)
+  const m = s.match(/(\d{1,4})[-/年](\d{1,2})[-/月](\d{1,2})[日号]?(?:[\sT]+(\d{1,2})[:：](\d{1,2}))?/)
   if (!m) return defaultClock()
   return normalizeClock({
     year: Number(m[1]),
