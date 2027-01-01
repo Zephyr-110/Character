@@ -242,6 +242,10 @@ export function Conversation({
     }
   }, [drafts])
 
+  const consumeRestoredDraft = useCallback(id => {
+    setRestoredDraft(cur => cur?.id === id ? null : cur)
+  }, [])
+
   const effectiveSpeechMode = isUnified
     ? (speechOverride || activeScene?.settings?.speechMode || 'smart')
     : (drafts.get(thread.id)?.smart ? 'smart' : 'all')
@@ -640,14 +644,23 @@ export function Conversation({
             maxSpeakers: sceneCfg.maxSpeakers || 2,
           }, ctl.signal)
           ctl.signal.throwIfAborted()
-          if (turns.stateDelta) mergeDelta(mergeDeltaPermissions(turns.stateDelta, sceneCfg))
-          for (const turn of turns) {
+          const ensembleDelta = turns.stateDelta ? mergeDeltaPermissions(turns.stateDelta, sceneCfg) : null
+          for (let ti = 0; ti < turns.length; ti++) {
+            const turn = turns[ti]
             const { text: cleanText, directive: stateDelta } = extractStateDirective(turn.content)
-            mergeDelta(mergeDeltaPermissions(stateDelta, sceneCfg))
+            let perTurnDelta = mergeDeltaPermissions(stateDelta, sceneCfg)
+            if (ti === turns.length - 1 && ensembleDelta) {
+              perTurnDelta = perTurnDelta ? { ...perTurnDelta, ...ensembleDelta } : ensembleDelta
+            }
+            if (perTurnDelta) mergeDelta(perTurnDelta)
             const finalContent = cleanText || stripControlBlock(turn.content).trim()
             if (!finalContent) continue
             const attribution = { author: turn.character.id, speaker: turn.character.name, visibleTo: presentIds }
-            committedReplies.push({ ...attribution, content: finalContent })
+            committedReplies.push({
+              ...attribution,
+              content: finalContent,
+              ...(perTurnDelta ? { stateDelta: perTurnDelta } : {}),
+            })
             next = [...next, withAnswer(null, finalContent, attribution, false)]
           }
           setOptimisticMsgs(next)
@@ -737,14 +750,19 @@ export function Conversation({
 
         const { text: cleanText, directive: stateDelta } = extractStateDirective(answer)
         const allowedDelta = mergeDeltaPermissions(stateDelta, sceneCfg)
-        mergeDelta(allowedDelta)
+        if (allowedDelta) mergeDelta(allowedDelta)
         const finalContent = cleanText || stripControlBlock(answer).trim()
         const attribution = {
           author: character.id,
           speaker: character.name,
           visibleTo: presentIds,
         }
-        committedReplies.push({ ...attribution, content: finalContent, interrupted: false })
+        committedReplies.push({
+          ...attribution,
+          content: finalContent,
+          interrupted: false,
+          ...(allowedDelta ? { stateDelta: allowedDelta } : {}),
+        })
         next = [...next, withAnswer(replacing ? messages.at(-1) : null, finalContent, attribution, false)]
         answer = ''
         setSettledIndex(next.length - 1)
@@ -753,12 +771,20 @@ export function Conversation({
       }
 
       // Gentle automatic world-clock progression if autoAdvance is ON and no explicit time jump occurred
-      // (and an earlier partial commit of this same turn did not already apply an explicit time jump).
-      if (sceneCfg.autoAdvance && !meta.appliedExplicitTime && !mergedDelta.setTime && !mergedDelta.timeDeltaMin && committedReplies.length) {
+      // (including earlier speakers in the same turn when regenerating, or an earlier partial commit).
+      const earlierSameTurnHasTime = replacing && Boolean(targetTurnId) && messages.slice(0, -1)
+        .some(m => m.turnId === targetTurnId && m.hasTimeDelta)
+      const hasAnyExplicitTime = Boolean(meta.appliedExplicitTime || earlierSameTurnHasTime || mergedDelta.setTime || mergedDelta.timeDeltaMin)
+      if (sceneCfg.autoAdvance && !hasAnyExplicitTime && committedReplies.length) {
         const mins = baselineTurnMinutes(userText || '', committedReplies.map(r => r.content).join(' '))
-        if (mins > 0) mergedDelta.timeDeltaMin = mins
+        if (mins > 0) {
+          mergedDelta.timeDeltaMin = mins
+          const lastRep = committedReplies.at(-1)
+          lastRep.stateDelta = { ...(lastRep.stateDelta || {}), timeDeltaMin: mins }
+        }
       }
-      const finalDelta = Object.keys(mergedDelta).length ? mergedDelta : null
+      const hasPerMsgDelta = committedReplies.some(r => r.stateDelta && typeof r.stateDelta === 'object')
+      const finalDelta = !hasPerMsgDelta && Object.keys(mergedDelta).length ? mergedDelta : null
 
       // Persist atomically to SQLite (with idempotency key `turnId` & `attemptId`)
       commitStarted = true
@@ -779,7 +805,7 @@ export function Conversation({
           author: lastRep.author,
           speaker: lastRep.speaker,
           interrupted: lastRep.interrupted,
-          stateDelta: finalDelta,
+          stateDelta: lastRep.stateDelta || null,
           targetMessageId,
           expectedTurnId: targetTurnId,
           expectedRevision: currentWorld.revision,
@@ -849,7 +875,10 @@ export function Conversation({
               ...(runSpeechMode ? { speechMode: runSpeechMode } : {}),
             }
           : null
-        const finalDelta = Object.keys(mergedDelta).length ? mergedDelta : null
+        const hasPerMsg = committedReplies.some(r => r.stateDelta && typeof r.stateDelta === 'object')
+        const finalDelta = replacing
+          ? (committedReplies.at(-1)?.stateDelta || null)
+          : (!hasPerMsg && Object.keys(mergedDelta).length ? mergedDelta : null)
         setPendingFor(originSceneKey, {
           kind: replacing ? 'replace' : 'turn',
           worldId: currentWorld.id,
@@ -897,8 +926,9 @@ export function Conversation({
               ...(runSpeechMode ? { speechMode: runSpeechMode } : {}),
             }
           : null
-        const partialDelta = Object.keys(mergedDelta).length ? { ...mergedDelta } : null
-        const partialAppliedExplicitTime = Boolean(meta.appliedExplicitTime || partialDelta?.setTime || partialDelta?.timeDeltaMin)
+        const partialHasPerMsg = committedReplies.some(r => r.stateDelta && typeof r.stateDelta === 'object')
+        const partialDelta = !partialHasPerMsg && Object.keys(mergedDelta).length ? { ...mergedDelta } : null
+        const partialAppliedExplicitTime = Boolean(meta.appliedExplicitTime || mergedDelta.setTime || mergedDelta.timeDeltaMin)
         try {
           const res = await commitServerTurn(currentWorld.id, currentScene.id, {
             turnId,
@@ -1538,7 +1568,7 @@ export function Conversation({
             <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'all'} onClick={() => { setTarget(''); setSpeechOverride('all') }} disabled={busy}>全员</button>
             {members.map(m => <button key={m.id} type="button" aria-label={`@${m.name}`} aria-pressed={selected === m.id} onClick={() => { setSpeechOverride('all'); setTarget(m.id === selected ? '' : m.id); input.current.focus() }} disabled={busy}><Portrait c={m}/><span className="target-name"><span>@</span>{m.name}</span></button>)}
           </div>)}
-        <Composer key={thread.id} {...{ scroller, follow, immersive }} restoredDraft={restoredDraft && (!restoredDraft.sceneKey || restoredDraft.sceneKey === sceneKey) ? restoredDraft : null} savingPaused={savingPaused || Boolean(pendingSave)} clearTarget={() => setTarget('')} hasModel={models.some(m => m.purpose === 'text')} openTools={world ? null : () => show({ kind: 'tools' })} openFormatHelp={openFormatHelp} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
+        <Composer key={thread.id} {...{ scroller, follow, immersive }} restoredDraft={restoredDraft && (!restoredDraft.sceneKey || restoredDraft.sceneKey === sceneKey) ? restoredDraft : null} onRestoredDraftConsumed={consumeRestoredDraft} savingPaused={savingPaused || Boolean(pendingSave)} clearTarget={() => setTarget('')} hasModel={models.some(m => m.purpose === 'text')} openTools={world ? null : () => show({ kind: 'tools' })} openFormatHelp={openFormatHelp} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
       </div>
     </div>
 

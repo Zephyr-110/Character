@@ -115,19 +115,21 @@ export function worldCompressionRange(scene, messages = [], settings = {}, { man
   if (!settings?.autoMemory) return null
   const completedAll = splitTurns(messages, through).filter(t => t.completed)
   const unarchivedMsgCount = messages.length - through
-  // Also archive early by complete turns if a large custom threshold in a multi-character
-  // group is approaching the server's 240-message request limit, preventing silent truncation.
-  const nearMessageCap = unarchivedMsgCount >= 220 && completedAll.length > retainTurns
+  // Guard against silently exceeding the 240-message server limit when a user configures
+  // a large custom retainTurns/threshold (e.g. 40/48) in a dense multi-character group.
+  const nearMessageCap = unarchivedMsgCount >= 220 && completedAll.length >= 2
   if (completedAll.length < thresholdTurns && !nearMessageCap) return null
 
-  let compressCount = completedAll.length - retainTurns
-  if (compressCount <= 0) return null
+  let compressCount = Math.max(0, completedAll.length - retainTurns)
   if (nearMessageCap) {
-    // Ensure remaining unarchived messages fit comfortably below the 240-message cap
-    while (compressCount < completedAll.length - 1 && (messages.length - completedAll[compressCount - 1].end) > 200) {
+    // Archive enough earliest complete turns so remaining unarchived messages stay comfortably below 240
+    while (compressCount < completedAll.length - 1) {
+      const nextEnd = compressCount > 0 ? completedAll[compressCount - 1].end : through
+      if (messages.length - nextEnd <= 200) break
       compressCount++
     }
   }
+  if (compressCount <= 0) return null
   const targetEnd = completedAll[compressCount - 1].end
   const safeEnd = Math.min(targetEnd, eligibleEnd)
   return safeEnd > through ? [through, safeEnd] : null
@@ -519,15 +521,24 @@ export async function compressWorld(world, scene, range, messages, data, signal)
       : intersectKnowers(runningSummaryKnowers, seg.vis)
 
     // Hard programmatic clamp: NO character absent from this segment can ever be placed in knowers!
+    // Strictly distinguish three cases:
+    // 1. Omitted field (undefined/null): default to this segment's witnesses (`['*']` or `[...seg.vis]`).
+    // 2. Wildcard (`includes('*')`): clamp to this segment's witnesses (`['*']` or `[...seg.vis]`).
+    // 3. Explicit array without '*': preserve explicit `[]` as `[]` (nobody knows), and NEVER widen
+    //    unresolvable or out-of-segment names back to all present characters!
     const clampSegKnowers = rawList => {
-      if (segIsAll) {
-        if (!Array.isArray(rawList) || !rawList.length || rawList.includes('*')) return ['*']
-        const resolved = [...new Set(rawList.map(resolveCharId).filter(Boolean))]
-        return resolved.length ? resolved : ['*']
+      if (rawList === undefined || rawList === null) {
+        return segIsAll ? ['*'] : [...seg.vis]
       }
-      if (!Array.isArray(rawList) || !rawList.length || rawList.includes('*')) return [...seg.vis]
-      const resolved = [...new Set(rawList.map(resolveCharId).filter(id => id && segSet.has(id)))]
-      return resolved.length ? resolved : [...seg.vis]
+      if (!Array.isArray(rawList)) return []
+      if (rawList.includes('*')) {
+        return segIsAll ? ['*'] : [...seg.vis]
+      }
+      if (rawList.length === 0) return []
+      if (segIsAll) {
+        return [...new Set(rawList.map(resolveCharId).filter(id => id && id !== 'player'))]
+      }
+      return [...new Set(rawList.map(resolveCharId).filter(id => id && id !== 'player' && segSet.has(id)))]
     }
 
     const events = Array.isArray(report.events) ? report.events.slice(0, 8) : []

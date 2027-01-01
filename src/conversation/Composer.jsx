@@ -59,7 +59,7 @@ function useFollow(scroller, follow, threshold, busy) {
 export function Composer({
   input, send, stream, replySlot, openTools, openFormatHelp, suggestions, c, selected, smart, live,
   busy, invalidGroup, settings, currentModel, drafts, threadId, clearTarget, hasModel, scroller,
-  follow, immersive, savingPaused, restoredDraft,
+  follow, immersive, savingPaused, restoredDraft, onRestoredDraftConsumed,
 }) {
   const [draft, setDraft] = useState(() => drafts.get(threadId)?.text || '')
   const lastRestoredId = useRef(0)
@@ -67,9 +67,10 @@ export function Composer({
     if (restoredDraft?.id && restoredDraft.id !== lastRestoredId.current) {
       lastRestoredId.current = restoredDraft.id
       setDraft(restoredDraft.text || '')
+      onRestoredDraftConsumed?.(restoredDraft.id)
       input.current?.focus({ preventScroll: true })
     }
-  }, [restoredDraft, input])
+  }, [restoredDraft, input, onRestoredDraftConsumed])
   const [menu, setMenu] = useState(null)
   const caret = useRef(null)
   const activeOption = useRef(null)

@@ -454,6 +454,7 @@ test('browser smoke: owner login, invite registration, semantic format rendering
   //    409 conflict preserves draft without force-overwriting, and ensemble group replies persist!
   const mockRequests = []
   let failNextLlm = 0
+  let customResponder = null
   const mockLlm = createServer((req, res) => {
     const chunks = []
     req.on('data', c => chunks.push(c)).on('end', () => {
@@ -466,16 +467,19 @@ test('browser smoke: owner login, invite registration, semantic format rendering
         return
       }
       const sys = payload.messages?.[0]?.content || ''
-      let content = '喵，收到了！\n<<<ECHO_STATE>>>\n{"timeDeltaMin":45}'
-      if (sys.includes('现场记录员')) {
-        content = JSON.stringify({
-          turns: [
-            { speaker: '姐姐', content: '饭快好了，先洗手。' },
-            { speaker: '妈妈', content: '今天炖了排骨汤。' },
-          ],
-        })
-      } else if (sys.includes('你就是「姐姐」')) {
-        content = '行，我帮你把书拿下来。'
+      let content = customResponder ? customResponder(payload) : null
+      if (content === null || content === undefined) {
+        content = '喵，收到了！\n<<<ECHO_STATE>>>\n{"timeDeltaMin":45}'
+        if (sys.includes('现场记录员')) {
+          content = JSON.stringify({
+            turns: [
+              { speaker: '姐姐', content: '饭快好了，先洗手。' },
+              { speaker: '妈妈', content: '今天炖了排骨汤。' },
+            ],
+          })
+        } else if (sys.includes('你就是「姐姐」')) {
+          content = '行，我帮你把书拿下来。'
+        }
       }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ choices: [{ message: { content } }] }))
@@ -771,6 +775,114 @@ test('browser smoke: owner login, invite registration, semantic format rendering
   assert.equal(mockRequests.length, reqsBeforeDepartedRetry, 'Retry with departed targeted speaker MUST NOT call remaining characters')
   const restoredDepartedDraft = await browser.evaluate(`document.querySelector('.composer textarea').value`)
   assert.equal(restoredDepartedDraft, '姐，你还在客厅吗？')
+
+  // 12. Review f96eaa0 E2E:
+  //   - P1-2: Bedroom pending save -> switch to Living Room -> return to Bedroom -> re-save succeeds (200) with 0 extra LLM calls!
+  //   - P2-2: Undo -> edit restored draft -> switch scene and return -> edited draft is NOT overwritten by old restored text!
+  //   - P1-3: Group turn where 姐姐 advances +60m and 堂姐 replies normally -> regenerate ONLY 堂姐 -> clock stays 20:30!
+  const multiSceneWorld = await browser.evaluate(`(async () => {
+    const res = await fetch('/api/worlds', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '双场景复审测试',
+        characters: [
+          { name: '姐姐', persona: '温和的大姐' },
+          { name: '堂姐', persona: '爽快的堂姐' },
+        ],
+        scenes: [
+          { title: '卧室', kind: 'fixed', present: ['姐姐', '堂姐'], settings: { speechMode: 'all', maxSpeakers: 2, autoAdvance: true } },
+          { title: '客厅', kind: 'fixed', present: ['姐姐'], settings: { speechMode: 'all', autoAdvance: true } },
+        ],
+      }),
+    })
+    const w = await res.json()
+    location.hash = 'world/' + w.id
+    return w
+  })()`)
+  await browser.waitFor('document.querySelector(".chat-title-stack b")?.textContent === "双场景复审测试"')
+
+  // P1-2: Fail commit in 卧室 -> switch to 客厅 -> return to 卧室 -> re-save succeeds with 0 extra LLM calls!
+  customResponder = payload => {
+    const sys = payload.messages?.[0]?.content || ''
+    return sys.includes('你就是「姐姐」')
+      ? '先歇一小时再走。\n<<<ECHO_STATE>>>\n{"timeDeltaMin":60}'
+      : '好的，我也去收拾。'
+  }
+  await browser.evaluate(`(() => {
+    window.__origFetch2 = window.fetch.bind(window)
+    window.__failBedroomTurnOnce = true
+    window.fetch = async (url, init) => {
+      if (typeof url === 'string' && url.includes('/turn') && window.__failBedroomTurnOnce) {
+        window.__failBedroomTurnOnce = false
+        throw new TypeError('Simulated offline before save')
+      }
+      return window.__origFetch2(url, init)
+    }
+    const ta = document.querySelector('.composer textarea')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(ta, '我们什么时候出发？')
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('.composer .send').click()
+  })()`)
+  await browser.waitFor('!!document.querySelector(".pending-save-box") && !document.querySelector(".room[aria-busy=true]")')
+  await browser.evaluate(`if (window.__origFetch2) { window.fetch = window.__origFetch2; delete window.__origFetch2 }`)
+
+  // Switch 卧室 -> 客厅 -> 卧室
+  await browser.evaluate(`Array.from(document.querySelectorAll('.bio-scene-btn')).find(b => b.textContent.includes('客厅')).click()`)
+  await browser.waitFor('document.querySelector(".bio-scene-btn.active")?.textContent.includes("客厅")')
+  await browser.evaluate(`Array.from(document.querySelectorAll('.bio-scene-btn')).find(b => b.textContent.includes('卧室')).click()`)
+  await browser.waitFor('document.querySelector(".bio-scene-btn.active")?.textContent.includes("卧室") && !!document.querySelector(".pending-save-box")')
+
+  const reqsBeforeNavResave = mockRequests.length
+  await browser.evaluate(`document.querySelector('.pending-save-box .primary').click()`)
+  await browser.waitFor('!document.querySelector(".pending-save-box") && document.querySelectorAll(".message").length === 3 && !!document.querySelector("button[aria-label=\'撤回上一轮\']") && !document.querySelector(".room[aria-busy=true]")')
+  assert.equal(mockRequests.length, reqsBeforeNavResave, 'P1-2: re-save after switching scenes MUST NOT re-invoke LLM or hit 409')
+
+  const afterBedroomCommit = await browser.evaluate(`fetch('/api/worlds/' + ${JSON.stringify(multiSceneWorld.id)}).then(r => r.json())`)
+  assert.equal(afterBedroomCommit.clock.hour, 20)
+  assert.equal(afterBedroomCommit.clock.minute, 30)
+
+  // P1-3: Regenerate ONLY 堂姐 (last message) -> 姐姐's +60m MUST stay 20:30 (NOT revert to 19:31!)
+  customResponder = () => '没问题，我换双鞋就行。'
+  await browser.evaluate(`(() => {
+    const msgs = document.querySelectorAll('.message')
+    msgs[msgs.length - 1].querySelector('.read-actions').click()
+  })()`)
+  await browser.waitFor('!!document.querySelector("[aria-label=\'重新生成\']")')
+  await browser.evaluate(`document.querySelector('[aria-label="重新生成"]').click()`)
+  await browser.waitFor('document.querySelectorAll(".message")[2]?.textContent.includes("换双鞋") && !document.querySelector(".room[aria-busy=true]")')
+  const afterCousinRegen = await browser.evaluate(`fetch('/api/worlds/' + ${JSON.stringify(multiSceneWorld.id)}).then(r => r.json())`)
+  assert.equal(afterCousinRegen.clock.hour, 20, 'P1-3: regenerating 堂姐 MUST preserve 姐姐 +60m clock advance')
+  assert.equal(afterCousinRegen.clock.minute, 30)
+
+  // P2-2: Undo -> edit restored draft -> switch to 客厅 -> return to 卧室 -> edited draft MUST NOT be overwritten!
+  await browser.evaluate(`document.querySelector('button[aria-label="撤回上一轮"]').click()`)
+  await browser.waitFor('document.querySelectorAll(".message").length === 0 && document.querySelector(".composer textarea").value === "我们什么时候出发？"')
+  await browser.evaluate(`(() => {
+    const ta = document.querySelector('.composer textarea')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(ta, '改主意了，在家点外卖吧')
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await browser.evaluate(`Array.from(document.querySelectorAll('.bio-scene-btn')).find(b => b.textContent.includes('客厅')).click()`)
+  await browser.waitFor('document.querySelector(".bio-scene-btn.active")?.textContent.includes("客厅")')
+  await browser.evaluate(`Array.from(document.querySelectorAll('.bio-scene-btn')).find(b => b.textContent.includes('卧室')).click()`)
+  await browser.waitFor('document.querySelector(".bio-scene-btn.active")?.textContent.includes("卧室")')
+  const draftAfterSwitch = await browser.evaluate(`document.querySelector('.composer textarea').value`)
+  assert.equal(draftAfterSwitch, '改主意了，在家点外卖吧', 'P2-2: consumed restoredDraft MUST NOT overwrite user new draft after scene switch')
+
+  // Send the new message -> switch scene & return -> composer MUST stay empty (old undone text NEVER resurrects!)
+  customResponder = () => '点外卖也行！'
+  await browser.evaluate(`document.querySelector('.composer .send').click()`)
+  await browser.waitFor('document.querySelectorAll(".message").length === 3 && !document.querySelector(".room[aria-busy=true]")')
+  await browser.evaluate(`Array.from(document.querySelectorAll('.bio-scene-btn')).find(b => b.textContent.includes('客厅')).click()`)
+  await browser.waitFor('document.querySelector(".bio-scene-btn.active")?.textContent.includes("客厅")')
+  await browser.evaluate(`Array.from(document.querySelectorAll('.bio-scene-btn')).find(b => b.textContent.includes('卧室')).click()`)
+  await browser.waitFor('document.querySelector(".bio-scene-btn.active")?.textContent.includes("卧室")')
+  const draftAfterSendAndSwitch = await browser.evaluate(`document.querySelector('.composer textarea').value`)
+  assert.equal(draftAfterSendAndSwitch, '', 'P2-2: old undone text MUST NOT reappear after sending new message and switching scenes')
+  customResponder = null
 
   assert.deepEqual(browser.pageErrors, [], `Unexpected browser runtime errors: ${browser.pageErrors.join('; ')}`)
 })

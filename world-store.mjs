@@ -536,6 +536,18 @@ export function openWorldStore(directory, options = {}) {
       if (meta.target) msg.target = meta.target
       if (meta.speechMode) msg.speechMode = meta.speechMode
     }
+    const sd = parseJson(r.state_delta_json, null)
+    if (sd && typeof sd === 'object') {
+      msg.hasStateDelta = true
+      if (sd.appliedDelta?.timeDeltaMin || sd.appliedDelta?.setTime) {
+        msg.hasTimeDelta = true
+      } else if (sd.beforeClock && wt && (
+        sd.beforeClock.year !== wt.year || sd.beforeClock.month !== wt.month
+        || sd.beforeClock.day !== wt.day || sd.beforeClock.hour !== wt.hour || sd.beforeClock.minute !== wt.minute
+      )) {
+        msg.hasTimeDelta = true
+      }
+    }
     if (r.interrupted) msg.interrupted = true
     if (r.opening) msg.opening = true
     return msg
@@ -930,6 +942,13 @@ export function openWorldStore(directory, options = {}) {
       const ts = now()
       const applied = []
       let timelineMutated = false
+      const isPureSceneNav = ops.length === 1
+        && ops[0]?.op === 'update_world'
+        && (() => {
+          const d = ops[0].data && typeof ops[0].data === 'object' ? ops[0].data : ops[0]
+          const keys = Object.keys(d).filter(k => k !== 'op' && k !== 'summary' && d[k] !== undefined)
+          return keys.length === 1 && keys[0] === 'activeSceneId'
+        })()
       const TIMELINE_OPS = new Set([
         'set_clock', 'advance_clock', 'upsert_character', 'promote_npc',
         'delete_character', 'move_characters', 'delete_scene', 'reset_world_story',
@@ -1120,6 +1139,7 @@ export function openWorldStore(directory, options = {}) {
           const nextPresent = Array.isArray(data.presentIds)
             ? [...new Set(data.presentIds.map(p => resolveCharRef(worldId, user.userId, p)).filter(id => id && id !== 'player'))]
             : parseJson(cur.present_ids_json, [])
+          if (Array.isArray(data.presentIds)) timelineMutated = true
           const nextSummaryKnowers = Array.isArray(data.summaryKnowers)
             ? (data.summaryKnowers.includes('*')
                 ? ['*']
@@ -1206,7 +1226,9 @@ export function openWorldStore(directory, options = {}) {
       if (timelineMutated) {
         db.prepare("UPDATE scenes SET last_undoable_turn_id = '' WHERE world_id = ? AND user_id = ?").run(worldId, user.userId)
       }
-      bumpWorld(worldId, user.userId, ts)
+      if (!isPureSceneNav) {
+        bumpWorld(worldId, user.userId, ts)
+      }
       return { world: getWorld(user, worldId), applied }
     })
   }
@@ -1285,6 +1307,51 @@ export function openWorldStore(directory, options = {}) {
     }
   }
 
+  function captureAfterStateSnapshot(worldId, userId, sceneId, snap) {
+    if (!snap || typeof snap !== 'object') return null
+    const wRow = db.prepare('SELECT clock_json FROM worlds WHERE id = ? AND user_id = ?').get(worldId, userId)
+    const sRow = db.prepare('SELECT present_ids_json FROM scenes WHERE id = ? AND world_id = ? AND user_id = ?').get(sceneId, worldId, userId)
+    const spawnedChars = []
+    for (const npcId of (Array.isArray(snap.spawnedCharIds) ? snap.spawnedCharIds : [])) {
+      const row = db.prepare('SELECT * FROM world_characters WHERE id = ? AND world_id = ? AND user_id = ?').get(npcId, worldId, userId)
+      if (row) spawnedChars.push(mapCharacterRow(row))
+    }
+    return {
+      afterClock: normalizeClock(parseJson(wRow?.clock_json, defaultClock())),
+      afterPresent: parseJson(sRow?.present_ids_json, []),
+      spawnedChars,
+    }
+  }
+
+  function applyRestorableStateSnapshot(worldId, userId, sceneId, restorable, ts) {
+    if (!restorable || typeof restorable !== 'object') return null
+    const wRow = db.prepare('SELECT clock_json FROM worlds WHERE id = ? AND user_id = ?').get(worldId, userId)
+    const sRow = db.prepare('SELECT present_ids_json FROM scenes WHERE id = ? AND world_id = ? AND user_id = ?').get(sceneId, worldId, userId)
+    const beforeClock = normalizeClock(parseJson(wRow.clock_json, defaultClock()))
+    const beforePresent = parseJson(sRow.present_ids_json, [])
+    const spawnedCharIds = []
+    for (const ch of (Array.isArray(restorable.spawnedChars) ? restorable.spawnedChars : [])) {
+      if (!ch?.name) continue
+      const cid = insertCharacterInternal(worldId, userId, ch, ts)
+      spawnedCharIds.push(cid)
+    }
+    if (restorable.afterClock) {
+      db.prepare('UPDATE worlds SET clock_json = ? WHERE id = ? AND user_id = ?')
+        .run(JSON.stringify(normalizeClock(restorable.afterClock)), worldId, userId)
+    }
+    if (Array.isArray(restorable.afterPresent)) {
+      const existingIds = new Set(
+        db.prepare('SELECT id FROM world_characters WHERE world_id = ? AND user_id = ? AND archived = 0')
+          .all(worldId, userId)
+          .map(r => r.id),
+      )
+      const validPresent = restorable.afterPresent.filter(id => existingIds.has(id))
+      db.prepare('UPDATE scenes SET present_ids_json = ?, updated_at = ? WHERE id = ? AND world_id = ?')
+        .run(JSON.stringify(validPresent), ts, sceneId, worldId)
+    }
+    return { beforeClock, beforePresent, spawnedCharIds, restorableState: restorable }
+  }
+
   function commitTurn(user, worldId, sceneId, { turnId, appendToTurnId, attemptId, userMessage, assistantMessages = [], stateDelta = null, expectedRevision } = {}) {
     const approxBytes = (userMessage?.content?.length || 0) + assistantMessages.reduce((s, m) => s + (m.content?.length || 0), 0)
     assertTextQuota(user, approxBytes)
@@ -1352,29 +1419,55 @@ export function openWorldStore(directory, options = {}) {
         `).run(userMsgId, worldId, sceneId, user.userId, seq++, tid, cleanStr(userMessage.content, 3000), JSON.stringify(vis), JSON.stringify(clock), JSON.stringify(userMeta), ts)
       }
 
-      const undoSnapshot = applyTurnStateDelta(worldId, user.userId, sceneId, stateDelta, ts)
-      const afterClock = normalizeClock(parseJson(db.prepare('SELECT clock_json FROM worlds WHERE id = ?').get(worldId).clock_json, defaultClock()))
-      const afterPresent = parseJson(db.prepare('SELECT present_ids_json FROM scenes WHERE id = ? AND world_id = ?').get(sceneId, worldId).present_ids_json, [])
-
       const nonEmptyReplies = assistantMessages.filter(m => cleanStr(m?.content, 10000))
-      nonEmptyReplies.forEach((m, i) => {
-        const content = cleanStr(m.content, 10000)
-        const vis = Array.isArray(m.visibleTo) && m.visibleTo.length ? m.visibleTo : afterPresent
-        const deltaJson = i === nonEmptyReplies.length - 1 && undoSnapshot ? JSON.stringify(undoSnapshot) : ''
-        const meta = reqAttemptId && i === nonEmptyReplies.length - 1 ? JSON.stringify({ attemptId: reqAttemptId }) : '{}'
-        db.prepare(`
-          INSERT INTO messages
-            (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, meta_json, interrupted, opening, created_at)
-          VALUES (?, ?, ?, ?, 'main', ?, ?, 'assistant', ?, ?, ?, ?, ?, '[]', ?, ?, ?, 0, ?)
-        `).run(
-          randomUUID(), worldId, sceneId, user.userId, seq++, tid,
-          cleanStr(m.author, 64), cleanStr(m.speaker, 40), content,
-          JSON.stringify(vis), JSON.stringify(afterClock), deltaJson, meta,
-          m.interrupted ? 1 : 0, ts + i,
-        )
-      })
-      if (!nonEmptyReplies.length && undoSnapshot && userMsgId) {
-        db.prepare('UPDATE messages SET state_delta_json = ? WHERE id = ?').run(JSON.stringify(undoSnapshot), userMsgId)
+      const hasPerMsgDelta = nonEmptyReplies.some(m => m.stateDelta && typeof m.stateDelta === 'object')
+
+      if (hasPerMsgDelta) {
+        nonEmptyReplies.forEach((m, i) => {
+          const content = cleanStr(m.content, 10000)
+          const msgSnap = m.stateDelta && typeof m.stateDelta === 'object'
+            ? applyTurnStateDelta(worldId, user.userId, sceneId, m.stateDelta, ts + i)
+            : null
+          const curClock = normalizeClock(parseJson(db.prepare('SELECT clock_json FROM worlds WHERE id = ?').get(worldId).clock_json, defaultClock()))
+          const curPresent = parseJson(db.prepare('SELECT present_ids_json FROM scenes WHERE id = ? AND world_id = ?').get(sceneId, worldId).present_ids_json, [])
+          const vis = Array.isArray(m.visibleTo) && m.visibleTo.length ? m.visibleTo : curPresent
+          const deltaJson = msgSnap ? JSON.stringify(msgSnap) : ''
+          const meta = reqAttemptId && i === nonEmptyReplies.length - 1 ? JSON.stringify({ attemptId: reqAttemptId }) : '{}'
+          db.prepare(`
+            INSERT INTO messages
+              (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, meta_json, interrupted, opening, created_at)
+            VALUES (?, ?, ?, ?, 'main', ?, ?, 'assistant', ?, ?, ?, ?, ?, '[]', ?, ?, ?, 0, ?)
+          `).run(
+            randomUUID(), worldId, sceneId, user.userId, seq++, tid,
+            cleanStr(m.author, 64), cleanStr(m.speaker, 40), content,
+            JSON.stringify(vis), JSON.stringify(curClock), deltaJson, meta,
+            m.interrupted ? 1 : 0, ts + i,
+          )
+        })
+      } else {
+        const undoSnapshot = applyTurnStateDelta(worldId, user.userId, sceneId, stateDelta, ts)
+        const afterClock = normalizeClock(parseJson(db.prepare('SELECT clock_json FROM worlds WHERE id = ?').get(worldId).clock_json, defaultClock()))
+        const afterPresent = parseJson(db.prepare('SELECT present_ids_json FROM scenes WHERE id = ? AND world_id = ?').get(sceneId, worldId).present_ids_json, [])
+
+        nonEmptyReplies.forEach((m, i) => {
+          const content = cleanStr(m.content, 10000)
+          const vis = Array.isArray(m.visibleTo) && m.visibleTo.length ? m.visibleTo : afterPresent
+          const deltaJson = i === nonEmptyReplies.length - 1 && undoSnapshot ? JSON.stringify(undoSnapshot) : ''
+          const meta = reqAttemptId && i === nonEmptyReplies.length - 1 ? JSON.stringify({ attemptId: reqAttemptId }) : '{}'
+          db.prepare(`
+            INSERT INTO messages
+              (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, meta_json, interrupted, opening, created_at)
+            VALUES (?, ?, ?, ?, 'main', ?, ?, 'assistant', ?, ?, ?, ?, ?, '[]', ?, ?, ?, 0, ?)
+          `).run(
+            randomUUID(), worldId, sceneId, user.userId, seq++, tid,
+            cleanStr(m.author, 64), cleanStr(m.speaker, 40), content,
+            JSON.stringify(vis), JSON.stringify(afterClock), deltaJson, meta,
+            m.interrupted ? 1 : 0, ts + i,
+          )
+        })
+        if (!nonEmptyReplies.length && undoSnapshot && userMsgId) {
+          db.prepare('UPDATE messages SET state_delta_json = ? WHERE id = ?').run(JSON.stringify(undoSnapshot), userMsgId)
+        }
       }
 
       // Clear undo markers across ALL scenes of this world so only the single
@@ -1476,8 +1569,12 @@ export function openWorldStore(directory, options = {}) {
 
       const ts = now()
       const oldSnap = parseJson(last.state_delta_json, null)
+      const oldRestorable = oldSnap
+        ? (oldSnap.restorableState || (!('appliedDelta' in oldSnap) ? captureAfterStateSnapshot(worldId, user.userId, sceneId, oldSnap) : null))
+        : null
       if (oldSnap) revertTurnStateDelta(worldId, user.userId, sceneId, oldSnap, ts)
       const newSnap = applyTurnStateDelta(worldId, user.userId, sceneId, stateDelta, ts)
+      const afterClock = normalizeClock(parseJson(db.prepare('SELECT clock_json FROM worlds WHERE id = ?').get(worldId).clock_json, defaultClock()))
 
       const oldVersions = parseJson(last.versions_json, [])
       const archived = {
@@ -1487,6 +1584,8 @@ export function openWorldStore(directory, options = {}) {
         ...(last.speaker ? { speaker: last.speaker } : {}),
         ...(last.interrupted ? { interrupted: true } : {}),
         appliedDelta: oldSnap?.appliedDelta ?? null,
+        ...(oldRestorable ? { restorableState: oldRestorable } : {}),
+        worldTime: parseJson(last.world_time_json, null),
       }
       const nextVersions = [...oldVersions, archived].slice(-5)
 
@@ -1498,13 +1597,14 @@ export function openWorldStore(directory, options = {}) {
 
       db.prepare(`
         UPDATE messages
-        SET content = ?, author_id = ?, speaker = ?, interrupted = ?, versions_json = ?, state_delta_json = ?, meta_json = ?
+        SET content = ?, author_id = ?, speaker = ?, interrupted = ?, world_time_json = ?, versions_json = ?, state_delta_json = ?, meta_json = ?
         WHERE id = ?
       `).run(
         clean,
         author !== undefined ? cleanStr(author, 64) : last.author_id,
         speaker !== undefined ? cleanStr(speaker, 40) : last.speaker,
         interrupted ? 1 : 0,
+        JSON.stringify(afterClock),
         JSON.stringify(nextVersions),
         newSnap ? JSON.stringify(newSnap) : '',
         JSON.stringify(nextMeta),
@@ -1543,8 +1643,16 @@ export function openWorldStore(directory, options = {}) {
       const ts = now()
       const target = versions.at(-1)
       const currentSnap = parseJson(last.state_delta_json, null)
+      const currentRestorable = currentSnap
+        ? (currentSnap.restorableState || (!('appliedDelta' in currentSnap) ? captureAfterStateSnapshot(worldId, user.userId, sceneId, currentSnap) : null))
+        : null
       if (currentSnap) revertTurnStateDelta(worldId, user.userId, sceneId, currentSnap, ts)
-      const restoredSnap = target.appliedDelta ? applyTurnStateDelta(worldId, user.userId, sceneId, target.appliedDelta, ts) : null
+      const restoredSnap = target.appliedDelta
+        ? applyTurnStateDelta(worldId, user.userId, sceneId, target.appliedDelta, ts)
+        : target.restorableState
+          ? applyRestorableStateSnapshot(worldId, user.userId, sceneId, target.restorableState, ts)
+          : null
+      const afterClock = normalizeClock(parseJson(db.prepare('SELECT clock_json FROM worlds WHERE id = ?').get(worldId).clock_json, defaultClock()))
 
       const currentAsVersion = {
         role: 'assistant',
@@ -1553,14 +1661,17 @@ export function openWorldStore(directory, options = {}) {
         ...(last.speaker ? { speaker: last.speaker } : {}),
         ...(last.interrupted ? { interrupted: true } : {}),
         appliedDelta: currentSnap?.appliedDelta ?? null,
+        ...(currentRestorable ? { restorableState: currentRestorable } : {}),
+        worldTime: parseJson(last.world_time_json, null),
       }
       const nextVersions = [currentAsVersion, ...versions.slice(0, -1)]
-      db.prepare('UPDATE messages SET content = ?, author_id = ?, speaker = ?, interrupted = ?, versions_json = ?, state_delta_json = ? WHERE id = ?')
+      db.prepare('UPDATE messages SET content = ?, author_id = ?, speaker = ?, interrupted = ?, world_time_json = ?, versions_json = ?, state_delta_json = ? WHERE id = ?')
         .run(
           target.content,
           target.author || last.author_id,
           target.speaker || last.speaker,
           target.interrupted ? 1 : 0,
+          JSON.stringify(afterClock),
           JSON.stringify(nextVersions),
           restoredSnap ? JSON.stringify(restoredSnap) : '',
           last.id,
