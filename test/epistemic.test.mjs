@@ -6,13 +6,15 @@ import {
   extractStateDirective,
   filterMemoriesForCharacter,
   hasEpistemicDivergence,
+  isAudienceAllowed,
+  rankMemoriesForQuery,
   sanitizeHistoryForAudience,
   splitMultiBubbles,
   stripControlBlock,
   stripThoughts,
 } from '../epistemic.mjs'
 import { roster } from '../src/characters.js'
-import { compress, direct, narrate, recall, scenePrompt, storyOf } from '../src/story.js'
+import { compress, compressWorld, direct, narrate, recall, recallWorldMemories, scenePrompt, storyOf } from '../src/story.js'
 
 const provider = connection({ kind: 'qwen', key: 'test-only' })
 const cat = roster.find(c => c.id === 'cat') || roster[0]
@@ -185,4 +187,159 @@ test('anti-slop prompt includes short-input guidance, character/scene config, an
   const extracted = extractStateDirective('那咱们现在出发。\n<<<ECHO_STATE>>>\n{"timeDeltaMin":30,"enter":["妈妈"]}')
   assert.equal(extracted.text, '那咱们现在出发。')
   assert.deepEqual(extracted.directive, { timeDeltaMin: 30, enter: ['妈妈'] })
+})
+
+test('private chat memory compression NEVER leaks secrets to newly arrived characters', async t => {
+  const world = {
+    id: 'w-priv',
+    characters: [sister, cousin],
+    relations: [],
+  }
+  const scene = {
+    id: 's-room',
+    title: '卧室',
+    presentIds: [sister.id, cousin.id], // cousin arrived later
+    summary: '',
+    summaryThrough: 0,
+    summaryKnowers: ['*'],
+  }
+  const messages = [
+    { role: 'user', content: '姐，我偷偷买了一套老洋房，先别告诉别人。', visibleTo: [sister.id] },
+    { role: 'assistant', author: sister.id, speaker: '姐姐', content: '行，我嘴严着呢。', visibleTo: [sister.id] },
+    { role: 'assistant', author: cousin.id, speaker: '堂姐', content: '哈喽我刚进门，你们聊啥呢？', visibleTo: [sister.id, cousin.id] },
+    { role: 'user', content: '没聊啥，正准备下楼吃饭。', visibleTo: [sister.id, cousin.id] },
+  ]
+
+  // Simulate a sloppy LLM that tries to mark the private secret with knowers:["*"] or ["姐姐","堂姐"]
+  const promptsSeen = []
+  const origFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = origFetch })
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body)
+    promptsSeen.push(body.source)
+    const isSeg1 = body.source.includes('老洋房')
+    const json = isSeg1
+      ? {
+          summary: '玩家告诉姐姐自己偷偷买了老洋房。',
+          events: [{ content: '玩家偷偷买了老洋房', scope: 'secret', knowers: ['*', '堂姐', '姐姐'] }],
+          relations: [],
+        }
+      : {
+          summary: '堂姐进门打招呼，大家准备下楼吃饭。',
+          events: [{ content: '堂姐进门后大家准备去吃饭', scope: 'event', knowers: ['姐姐', '堂姐'] }],
+          relations: [],
+        }
+    return new Response(JSON.stringify({ text: JSON.stringify(json) }) + '\n{"done":true}\n', { status: 200 })
+  }
+
+  const ops = await compressWorld(world, scene, [0, 4], messages, { provider: 'p1', nickname: '小宇' }, new AbortController().signal)
+  // Segment 2 prompt must NEVER have seen Segment 1's private secret summary!
+  assert.equal(promptsSeen.length, 2)
+  assert.ok(!promptsSeen[1].includes('老洋房'), 'Segment 2 compression prompt must not include Segment 1 private summary')
+
+  const updateSceneOp = ops.find(o => o.op === 'update_scene')
+  assert.deepEqual(updateSceneOp.data.summaryKnowers, [sister.id], 'summaryKnowers must exclude latecomer cousin')
+
+  const secretOp = ops.find(o => o.op === 'upsert_memory' && o.data.content.includes('老洋房'))
+  assert.deepEqual(secretOp.data.knowers, [sister.id], 'hard clamp must strip cousin and * from private segment event')
+
+  const dinnerOp = ops.find(o => o.op === 'upsert_memory' && o.data.content.includes('吃饭'))
+  assert.deepEqual(dinnerOp.data.knowers.sort(), [cousin.id, sister.id].sort())
+
+  // Epistemic divergence catches restricted summaryKnowers even if memories were empty
+  assert.equal(hasEpistemicDivergence([sister.id, cousin.id], [], [], updateSceneOp.data.summaryKnowers), true)
+
+  // Server prepare() must withhold private summary & secret memory from cousin, while delivering both to sister
+  const memList = ops.filter(o => o.op === 'upsert_memory').map((o, i) => ({ id: `m${i}`, ...o.data }))
+  const cousinReq = prepare({
+    character: cousin,
+    nickname: '小宇',
+    messages: [{ role: 'user', content: '你刚才听到我买房了吗？', visibleTo: [sister.id, cousin.id] }],
+    context: `前情提要：${updateSceneOp.data.summary}`,
+    summaryKnowers: updateSceneOp.data.summaryKnowers,
+    worldMemories: memList,
+  }, provider)
+  assert.ok(!cousinReq.messages[0].content.includes('老洋房'), 'cousin prompt must NOT include private summary or secret memory')
+
+  const sisterReq = prepare({
+    character: sister,
+    nickname: '小宇',
+    messages: [{ role: 'user', content: '别说漏嘴哦', visibleTo: [sister.id, cousin.id] }],
+    context: `前情提要：${updateSceneOp.data.summary}`,
+    summaryKnowers: updateSceneOp.data.summaryKnowers,
+    worldMemories: memList,
+  }, provider)
+  assert.ok(sisterReq.messages[0].content.includes('老洋房'), 'sister prompt should retain private summary & secret memory')
+
+  // Explicit empty knowers array [] must mean nobody knows (not wildcard)
+  assert.equal(isAudienceAllowed([], sister.id), false)
+  assert.equal(filterMemoriesForCharacter([{ id: 'x', content: '无人知晓', knowers: [] }], sister.id).length, 0)
+})
+
+test('world memory recall: keyword ranking in prepare() and optional vector recall with fallback', async t => {
+  // Create 18 memories where the relevant memory is oldest (index 17, beyond slice(0,12))
+  const memories = [
+    ...Array.from({ length: 16 }, (_, i) => ({
+      id: `filler-${i}`,
+      scope: 'event',
+      content: `普通日常琐事编号 ${i}，去超市买了日用品`,
+      knowers: [sister.id],
+      updatedAt: 2000 - i,
+    })),
+    {
+      id: 'target-old',
+      scope: 'event',
+      content: '去年冬天在北海道小樽运河边捡到一枚银色胸针',
+      knowers: [sister.id],
+      updatedAt: 100,
+    },
+    {
+      id: 'cousin-only',
+      scope: 'secret',
+      content: '堂姐私下把小樽胸针藏进了首饰盒',
+      knowers: [cousin.id],
+      updatedAt: 9999,
+    },
+  ]
+
+  // Keyword ranking in server prepare() recalls the old relevant memory above fillers while excluding cousin-only secret
+  const req = prepare({
+    character: sister,
+    nickname: '小宇',
+    messages: [{ role: 'user', content: '你还记得我们在小樽运河边捡到的那枚银色胸针吗？', visibleTo: [sister.id] }],
+    worldMemories: memories,
+  }, provider)
+  const sys = req.messages[0].content
+  assert.ok(sys.includes('小樽运河边捡到一枚银色胸针'), 'keyword recall should surface relevant older memory past the 12-item cap')
+  assert.ok(!sys.includes('藏进了首饰盒'), 'recall must never leak another character secret')
+
+  // rankMemoriesForQuery always keeps locked memories first and never matches hidden thoughts
+  const lockedMem = { id: 'lock', scope: 'event', content: '固定重要约定', knowers: [sister.id], locked: true, updatedAt: 1 }
+  const ranked = rankMemoriesForQuery([memories[0], lockedMem, memories[16]], '〔小樽胸针〕今天吃面吗')
+  assert.equal(ranked[0].id, 'lock')
+  assert.equal(ranked[1].id, 'filler-0', 'hidden thought query must not boost secret keyword match')
+
+  // recallWorldMemories uses /api/vectors when vectorProvider is set and scores accurately
+  const origFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = origFetch })
+  let vectorCalls = 0
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/api/vectors')) {
+      vectorCalls++
+      const { inputs } = JSON.parse(init.body)
+      const scores = inputs.slice(1).map(txt => txt.includes('银色胸针') ? 0.98 : 0.05)
+      return new Response(JSON.stringify({ scores }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    throw new Error('unexpected url ' + url)
+  }
+  const vecRecalled = await recallWorldMemories(
+    memories,
+    sister.id,
+    [{ role: 'user', content: '上次旅行的纪念品还在吗？', visibleTo: [sister.id] }],
+    { vectorProvider: 'vec-1' },
+    new AbortController().signal,
+  )
+  assert.equal(vectorCalls, 1)
+  assert.equal(vecRecalled[0].id, 'target-old', 'vector scores should surface semantically matched memory first')
+  assert.equal(vecRecalled.some(m => m.id === 'cousin-only'), false, 'vector recall must never include unauthorized memory')
 })

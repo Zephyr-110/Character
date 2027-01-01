@@ -254,9 +254,9 @@ export function historyFor(messages, memory, group, through=0) {
 }
 
 export async function requestChat({
-  character, nickname, provider, messages, memory, group, context, through,
+  character, nickname, provider, messages, memory, group, context, summaryKnowers, through,
   world, playerProfile, clock, scene, characterConfig, sceneConfig,
-  worldMemories, relations, direction, tempDirection, turnTarget, availableCast,
+  worldMemories, memoriesRanked, relations, direction, tempDirection, turnTarget, availableCast,
 }, signal, update) {
   const { id, name, persona, voiceSamples, activity } = character
   return streamText({
@@ -265,6 +265,7 @@ export async function requestChat({
     provider,
     group,
     context,
+    ...(summaryKnowers !== undefined ? { summaryKnowers } : {}),
     messages: historyFor(messages, memory, Boolean(group || scene?.multi), through),
     ...(world ? { world } : {}),
     ...(playerProfile ? { playerProfile } : {}),
@@ -273,6 +274,7 @@ export async function requestChat({
     ...(characterConfig ? { characterConfig } : {}),
     ...(sceneConfig ? { sceneConfig } : {}),
     ...(worldMemories ? { worldMemories } : {}),
+    ...(memoriesRanked ? { memoriesRanked: true } : {}),
     ...(relations ? { relations } : {}),
     ...(direction ? { direction } : {}),
     ...(tempDirection ? { tempDirection } : {}),

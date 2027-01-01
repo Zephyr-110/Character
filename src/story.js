@@ -1,6 +1,7 @@
 import { post,streamText,storePicture } from './storage.js'
 import { saveServerArt } from './world-api.js'
 import { plainMessageText, previewMessageText } from './message-format.js'
+import { filterMemoriesForCharacter, rankMemoriesForQuery, sanitizeHistoryForAudience, stripThoughts } from '../epistemic.mjs'
 
 export const narrator={id:'narrator',name:'旁白'}
 export function storyOf(t) {
@@ -141,90 +142,205 @@ export async function ensembleReply(members, messages, context, data, signal, ma
   return resolved
 }
 
+export async function recallWorldMemories(memories, charId, messages, data, signal, warn = () => {}) {
+  const authorized = filterMemoriesForCharacter(memories, charId)
+  if (!authorized.length) return []
+  const visibleMsgs = sanitizeHistoryForAudience(messages.slice(-8), { kind: 'character', charId })
+  const query = visibleMsgs.slice(-3).map(m => stripThoughts(m.content || '')).join(' ').slice(-1000)
+  const locked = authorized.filter(m => m.locked)
+  const unlocked = authorized.filter(m => !m.locked)
+  if (!unlocked.length) return locked
+
+  const preselected = rankMemoriesForQuery(unlocked, query, { limit: 64 })
+  let selected = preselected.slice(0, 24)
+  if (data?.vectorProvider && unlocked.length > 8 && query.trim()) {
+    try {
+      const inputs = [query, ...preselected.map(m => `${m.content}${m.personalView ? ' ' + m.personalView : ''}`)]
+      const { scores } = await post('vectors', { provider: data.vectorProvider, inputs }, signal)
+      selected = rankMemoriesForQuery(preselected, query, { scores, limit: 24 })
+    } catch (e) {
+      if (signal?.aborted) throw e
+      warn('向量检索失败，已切换到本地关键词检索。')
+    }
+  }
+  return [...locked, ...selected]
+}
+
+function intersectKnowers(a, b) {
+  if (!Array.isArray(a) || a.includes('*')) return Array.isArray(b) ? [...new Set(b)] : ['*']
+  if (!Array.isArray(b) || b.includes('*')) return [...new Set(a)]
+  const setB = new Set(b)
+  return [...new Set(a.filter(id => setB.has(id)))]
+}
+
+function normalizeVisKey(visibleTo) {
+  if (!Array.isArray(visibleTo) || !visibleTo.length || visibleTo.includes('*')) return '*'
+  return [...new Set(visibleTo)].sort().join(',')
+}
+
+function splitVisibilitySegments(messages, from, to) {
+  const segments = []
+  for (let i = from; i < to; i++) {
+    const m = messages[i]
+    const key = normalizeVisKey(m?.visibleTo)
+    const vis = key === '*' ? ['*'] : key.split(',')
+    const prev = segments.at(-1)
+    if (prev && prev.key === key) {
+      prev.end = i + 1
+      prev.items.push(m)
+    } else {
+      segments.push({ key, vis, start: i, end: i + 1, items: [m] })
+    }
+  }
+  return segments
+}
+
 export async function compressWorld(world, scene, range, messages, data, signal) {
   const [from, to] = range
   const charById = new Map((world.characters || []).map(c => [c.id, c]))
-  const knownRels = (world.relations || []).map(r => ({
-    pair: `${r.fromId === 'player' ? (data.nickname || '玩家') : (charById.get(r.fromId)?.name || r.fromId)}与${r.toId === 'player' ? (data.nickname || '玩家') : (charById.get(r.toId)?.name || r.toId)}`,
-    state: r.attitude,
-    affinity: r.affinity,
-  }))
-  const presentNames = (scene.presentIds || []).map(id => charById.get(id)?.name).filter(Boolean)
-  const sliceText = messages.slice(from, to).map(m => {
-    const text = plainMessageText(m.content, { includeThoughts: false }).trim()
-    if (!text) return ''
-    const who = m.role === 'user' ? (data.nickname || '玩家') : (m.speaker || charById.get(m.author)?.name || '角色')
-    const vis = Array.isArray(m.visibleTo) && m.visibleTo.length
-      ? `[在场:${m.visibleTo.map(id => charById.get(id)?.name || id).join('、')}]`
-      : ''
-    return `${who}${vis}：${text}`
-  }).filter(Boolean).join('\n')
+  const idByName = new Map()
+  for (const c of (world.characters || [])) {
+    idByName.set(c.id, c.id)
+    idByName.set(c.name, c.id)
+    const base = c.name.split(/[（(]/)[0].trim()
+    if (base && !idByName.has(base)) idByName.set(base, c.id)
+  }
+  const resolveCharId = ref => idByName.get(String(ref || '').trim()) || ''
 
-  const source = `场景：${scene.title}（当前在场：${presentNames.join('、') || '未知'}）\n上次摘要：${scene.summary || '无'}\n已知关系：${JSON.stringify(knownRels)}\n新片段（已去除私人心声）：\n${sliceText}`
-  const report = parse(await task(data.memoryProvider || data.provider, 'memory', source, signal))
-  const summary = short(report.summary, 1600)
-  if (!summary) throw Error('摘要为空，已保留之前的记忆。')
+  const segments = splitVisibilitySegments(messages, from, to)
+  const ops = []
+  let runningSummary = scene.summary || ''
+  let runningSummaryKnowers = scene.summary && Array.isArray(scene.summaryKnowers)
+    ? [...scene.summaryKnowers]
+    : ['*']
 
-  const ops = [
-    { op: 'update_scene', summary: '更新场景剧情摘要', data: { sceneId: scene.id, summary, summaryThrough: to } },
-  ]
-  const events = Array.isArray(report.events) ? report.events.slice(0, 8) : []
-  if (events.length) {
-    for (const ev of events) {
-      const content = short(ev?.content, 240)
-      if (!content) continue
-      const knowers = Array.isArray(ev.knowers) && ev.knowers.length
-        ? ev.knowers
-        : (presentNames.length ? presentNames : ['*'])
-      ops.push({
-        op: 'upsert_memory',
-        summary: `归档记忆：${content.slice(0, 20)}`,
-        data: {
-          scope: ev.scope || 'event',
-          origin: 'compressed',
-          content,
-          knowers,
-          beliefs: ev.beliefs && typeof ev.beliefs === 'object' ? ev.beliefs : {},
-          sourceSceneId: scene.id,
-          sourceSeq: to,
-        },
-      })
+  for (const seg of segments) {
+    const segIsAll = seg.key === '*'
+    const segSet = new Set(seg.vis)
+    const segLines = []
+    for (const m of seg.items) {
+      const text = plainMessageText(m.content, { includeThoughts: false }).trim()
+      if (!text) continue
+      const who = m.role === 'user' ? (data.nickname || '玩家') : (m.speaker || charById.get(m.author)?.name || '角色')
+      const visLabel = segIsAll
+        ? '[当时在场:全员]'
+        : `[当时在场:${seg.vis.map(id => charById.get(id)?.name || id).join('、')}]`
+      segLines.push(`${visLabel} ${who}：${text}`)
     }
-  } else {
-    for (const fact of (Array.isArray(report.facts) ? report.facts.slice(0, 6) : [])) {
-      const content = short(fact, 240)
-      if (!content) continue
+    if (!segLines.length) continue
+
+    // Only feed prior runningSummary into this segment if EVERY witness of this segment
+    // was allowed to see prior runningSummary — preventing cross-segment secret leakage!
+    const priorVisibleToSeg = Boolean(runningSummary) && (
+      runningSummaryKnowers.includes('*')
+      || (!segIsAll && seg.vis.every(id => runningSummaryKnowers.includes(id)))
+    )
+    const segRels = (world.relations || [])
+      .filter(r => segIsAll || (r.fromId === 'player' || segSet.has(r.fromId)) && (r.toId === 'player' || segSet.has(r.toId)))
+      .map(r => ({
+        pair: `${r.fromId === 'player' ? (data.nickname || '玩家') : (charById.get(r.fromId)?.name || r.fromId)}与${r.toId === 'player' ? (data.nickname || '玩家') : (charById.get(r.toId)?.name || r.toId)}`,
+        state: r.attitude,
+        affinity: r.affinity,
+      }))
+
+    const source = `场景：${scene.title}\n上次摘要：${priorVisibleToSeg ? runningSummary : '无'}\n已知关系：${JSON.stringify(segRels)}\n新片段（已去除私人心声，严格按每条消息的 [当时在场] 决定知情者）：\n${segLines.join('\n')}`
+    const report = parse(await task(data.memoryProvider || data.provider, 'memory', source, signal))
+    const segSummary = short(report.summary, 1600)
+    if (!segSummary) throw Error('摘要为空，已保留之前的记忆。')
+
+    // Track cumulative summary and narrow summaryKnowers strictly to witnesses present for all summarized text
+    runningSummary = priorVisibleToSeg
+      ? segSummary
+      : [runningSummary, segSummary].filter(Boolean).join('\n').slice(0, 1600)
+    runningSummaryKnowers = segIsAll
+      ? runningSummaryKnowers
+      : intersectKnowers(runningSummaryKnowers, seg.vis)
+
+    // Hard programmatic clamp: NO character absent from this segment can ever be placed in knowers!
+    const clampSegKnowers = rawList => {
+      if (segIsAll) {
+        if (!Array.isArray(rawList) || !rawList.length || rawList.includes('*')) return ['*']
+        const resolved = [...new Set(rawList.map(resolveCharId).filter(Boolean))]
+        return resolved.length ? resolved : ['*']
+      }
+      if (!Array.isArray(rawList) || !rawList.length || rawList.includes('*')) return [...seg.vis]
+      const resolved = [...new Set(rawList.map(resolveCharId).filter(id => id && segSet.has(id)))]
+      return resolved.length ? resolved : [...seg.vis]
+    }
+
+    const events = Array.isArray(report.events) ? report.events.slice(0, 8) : []
+    if (events.length) {
+      for (const ev of events) {
+        const content = short(ev?.content, 240)
+        if (!content) continue
+        const knowers = clampSegKnowers(ev.knowers)
+        const beliefs = {}
+        if (ev.beliefs && typeof ev.beliefs === 'object') {
+          for (const [k, v] of Object.entries(ev.beliefs)) {
+            const cid = resolveCharId(k)
+            if (cid && (segIsAll || segSet.has(cid)) && short(v, 180)) {
+              beliefs[cid] = short(v, 180)
+            }
+          }
+        }
+        ops.push({
+          op: 'upsert_memory',
+          summary: `归档记忆：${content.slice(0, 20)}`,
+          data: {
+            scope: ev.scope || 'event',
+            origin: 'compressed',
+            content,
+            knowers,
+            beliefs,
+            sourceSceneId: scene.id,
+            sourceSeq: seg.end,
+          },
+        })
+      }
+    } else {
+      for (const fact of (Array.isArray(report.facts) ? report.facts.slice(0, 6) : [])) {
+        const content = short(fact, 240)
+        if (!content) continue
+        ops.push({
+          op: 'upsert_memory',
+          summary: `归档记忆：${content.slice(0, 20)}`,
+          data: {
+            scope: 'event',
+            origin: 'compressed',
+            content,
+            knowers: segIsAll ? ['*'] : [...seg.vis],
+            sourceSceneId: scene.id,
+            sourceSeq: seg.end,
+          },
+        })
+      }
+    }
+    for (const item of (Array.isArray(report.relations) ? report.relations.slice(0, 6) : [])) {
+      const pair = short(item?.pair, 65)
+      const state = short(item?.state, 160)
+      if (!pair || !state) continue
+      const parts = pair.split(/[与和、\-→]+/).map(s => s.trim()).filter(Boolean)
+      if (parts.length < 2) continue
+      const partyIds = parts.map(resolveCharId).filter(Boolean)
+      if (!segIsAll && partyIds.some(id => !segSet.has(id))) continue
       ops.push({
-        op: 'upsert_memory',
-        summary: `归档记忆：${content.slice(0, 20)}`,
+        op: 'upsert_relation',
+        summary: `更新关系：${pair}`,
         data: {
-          scope: 'event',
-          origin: 'compressed',
-          content,
-          knowers: presentNames.length ? presentNames : ['*'],
-          sourceSceneId: scene.id,
-          sourceSeq: to,
+          from: parts[0],
+          to: parts[1],
+          attitude: state,
+          affinity: Math.round(Math.min(100, Math.max(0, Number(item.affinity ?? 50) || 50))),
         },
       })
     }
   }
-  for (const item of (Array.isArray(report.relations) ? report.relations.slice(0, 6) : [])) {
-    const pair = short(item?.pair, 65)
-    const state = short(item?.state, 160)
-    if (!pair || !state) continue
-    const parts = pair.split(/[与和、\-→]+/).map(s => s.trim()).filter(Boolean)
-    if (parts.length < 2) continue
-    ops.push({
-      op: 'upsert_relation',
-      summary: `更新关系：${pair}`,
-      data: {
-        from: parts[0],
-        to: parts[1],
-        attitude: state,
-        affinity: Math.round(Math.min(100, Math.max(0, Number(item.affinity ?? 50) || 50))),
-      },
-    })
-  }
+
+  ops.unshift({
+    op: 'update_scene',
+    summary: '更新场景剧情摘要',
+    data: { sceneId: scene.id, summary: runningSummary, summaryThrough: to, summaryKnowers: runningSummaryKnowers },
+  })
   return ops
 }
 export function narrate(c,messages,context,data,signal,update) {

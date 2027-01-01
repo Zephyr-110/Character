@@ -489,3 +489,83 @@ test('HTTP server: enforces auth, isolation, turn+undo, art binary, and God endp
   assert.equal(artImg.headers['content-type'], 'image/png')
   assert.ok(artImg.buffer.length > 20)
 })
+
+test('world-store: importBackup is fully atomic and preserves existing saves + art files on failure', async t => {
+  const store = await makeStore(t, { memberArtLimit: 2 })
+  const original = store.createWorld(aliceUser, {
+    name: '重要旧档',
+    premise: '不能丢的世界设定',
+    characters: [{ name: '姐姐', persona: '温柔的姐姐' }],
+  })
+  const origArt = store.saveArt(aliceUser, { worldId: original.id, sceneId: original.activeSceneId, prompt: '旧图', dataUrl: TINY_PNG })
+  const origBytes = store.readArtBinary(aliceUser, origArt.id).bytes
+
+  // Case 1: Backup fails mid-way due to malformed world character (empty name)
+  const badBackup = store.exportBackup(aliceUser)
+  badBackup.worlds.push({
+    name: '损坏世界',
+    characters: [{ name: '', persona: '无效' }], // throws inside createWorld!
+    scenes: [],
+    messagesByScene: {},
+  })
+  assert.throws(() => store.importBackup(aliceUser, badBackup, roster), /人物名称不能为空/)
+
+  // Original world & original art binary on disk MUST be 100% intact!
+  const afterBad = store.listWorldSummaries(aliceUser)
+  assert.equal(afterBad.length, 1)
+  assert.equal(afterBad[0].name, '重要旧档')
+  assert.deepEqual(store.readArtBinary(aliceUser, origArt.id).bytes, origBytes)
+
+  // Case 2: Backup fails due to corrupt art dataUrl or quota limit
+  const overQuotaBackup = store.exportBackup(aliceUser)
+  overQuotaBackup.art.push({ dataUrl: TINY_PNG, prompt: '图2' }, { dataUrl: TINY_PNG, prompt: '图3超限' })
+  assert.throws(() => store.importBackup(aliceUser, overQuotaBackup, roster), err => err.status === 413)
+  assert.equal(store.listWorldSummaries(aliceUser)[0].name, '重要旧档')
+  assert.deepEqual(store.readArtBinary(aliceUser, origArt.id).bytes, origBytes)
+})
+
+test('world-store: cross-scene undo never rolls back a later turn in another scene', async t => {
+  const store = await makeStore(t)
+  const w = store.createWorld(ownerUser, {
+    name: '双场景测试',
+    characters: [{ name: '姐姐', persona: '姐姐' }],
+    scenes: [
+      { title: '客厅', kind: 'fixed', present: ['姐姐'] },
+      { title: '餐厅', kind: 'fixed', present: ['姐姐'] },
+    ],
+  })
+  const livingRoom = w.scenes.find(s => s.title === '客厅')
+  const diningRoom = w.scenes.find(s => s.title === '餐厅')
+  const sis = w.characters[0]
+
+  // Turn 1 in 客厅 advances clock 19:30 -> 20:00
+  const afterT1 = store.commitTurn(ownerUser, w.id, livingRoom.id, {
+    userMessage: { content: '在客厅聊会儿' },
+    assistantMessages: [{ author: sis.id, speaker: '姐姐', content: '好呀' }],
+    stateDelta: { timeDeltaMin: 30 },
+  })
+  assert.equal(afterT1.world.clock.hour, 20)
+  assert.equal(afterT1.world.clock.minute, 0)
+  assert.ok(afterT1.world.scenes.find(s => s.id === livingRoom.id).lastUndoableTurnId)
+
+  // Turn 2 in 餐厅 advances clock 20:00 -> 21:00 and MUST clear 客厅's undo marker
+  const afterT2 = store.commitTurn(ownerUser, w.id, diningRoom.id, {
+    userMessage: { content: '来餐厅吃饭吧' },
+    assistantMessages: [{ author: sis.id, speaker: '姐姐', content: '开饭啦' }],
+    stateDelta: { timeDeltaMin: 60 },
+  })
+  assert.equal(afterT2.world.clock.hour, 21)
+  assert.equal(afterT2.world.clock.minute, 0)
+  assert.equal(afterT2.world.scenes.find(s => s.id === livingRoom.id).lastUndoableTurnId, '')
+  assert.ok(afterT2.world.scenes.find(s => s.id === diningRoom.id).lastUndoableTurnId)
+
+  // Attempting to undo 客厅 MUST fail and leave world clock at 21:00 intact
+  assert.throws(() => store.undoLastTurn(ownerUser, w.id, livingRoom.id), /仅支持单步撤回/)
+  assert.equal(store.getWorld(ownerUser, w.id).clock.hour, 21)
+
+  // Undoing the truly latest turn (餐厅) succeeds and restores 20:00
+  const afterUndo = store.undoLastTurn(ownerUser, w.id, diningRoom.id)
+  assert.equal(afterUndo.restoredInput, '来餐厅吃饭吧')
+  assert.equal(afterUndo.world.clock.hour, 20)
+  assert.equal(afterUndo.world.clock.minute, 0)
+})

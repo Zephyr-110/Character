@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -252,67 +253,57 @@ test('browser smoke: owner login, invite registration, semantic format rendering
   })()`)
   await browser.waitFor('!!document.querySelector(".sidebar") && !!document.querySelector(".card")')
 
-  // 4. Seed formatted messages, a long conversation, & world chat in IndexedDB, then reload
+  // 4. Seed formatted messages, a long conversation, & 回灯岛 via SQLite APIs, then reload
   const sessionState = await browser.evaluate(`fetch('/api/session', { cache: 'no-store' }).then(r => r.json())`)
   assert.equal(sessionState.authenticated, true)
   assert.equal(sessionState.user.username, 'smoke_user')
-  const dbName = `echo.studio.u.${sessionState.user.id}`
 
-  await browser.evaluate(`(async () => {
-    const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open(${JSON.stringify(dbName)}, 1)
-      req.onsuccess = () => resolve(req.result)
-      req.onerror = () => reject(req.error)
-    })
-    const current = await new Promise((resolve, reject) => {
-      const tx = db.transaction('state', 'readonly')
-      const req = tx.objectStore('state').get('current')
-      req.onsuccess = () => resolve(req.result || {})
-      req.onerror = () => reject(req.error)
+  const seededIds = await browser.evaluate(`(async () => {
+    const postJson = async (url, body, method = 'POST') => {
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status))
+      return data
+    }
+    const w1 = await postJson('/api/worlds', {
+      name: '星野澪',
+      characters: [{ templateId: 'mio', name: '星野澪', subtitle: '深夜电台的温柔主播', image: '/portraits/mio.webp', persona: '温柔电台主播' }],
+      scenes: [{
+        title: '星野澪',
+        kind: 'dynamic',
+        present: ['星野澪'],
+        messages: [
+          { role: 'assistant', author: '星野澪', speaker: '星野澪', content: '*她轻轻合上笔记本。*\\n今晚的风很舒服。\\n〔其实我一直都在等你开口。〕' },
+          { role: 'user', content: '我也是。' },
+          { role: 'assistant', author: '星野澪', speaker: '星野澪', content: '〔如果能一直这样聊下去就好了。〕' },
+        ],
+      }],
     })
     const longMessages = Array.from({ length: 75 }, (_, i) => ({
       role: i % 2 ? 'user' : 'assistant',
+      ...(i % 2 ? {} : { author: '陆时川', speaker: '陆时川' }),
       content: i === 0 ? '最早的开场白' : ('第 ' + (i + 1) + ' 条消息'),
     }))
-    const next = {
-      ...current,
-      revision: (current.revision || 0) + 1,
-      threads: [
-        {
-          id: 'smoke-thread-1',
-          owner: 'mio',
-          time: Date.now(),
-          messages: [
-            { role: 'assistant', content: '*她轻轻合上笔记本。*\\n今晚的风很舒服。\\n〔其实我一直都在等你开口。〕' },
-            { role: 'user', content: '我也是。' },
-            { role: 'assistant', content: '〔如果能一直这样聊下去就好了。〕' },
-          ],
-        },
-        {
-          id: 'smoke-long-1',
-          owner: 'lu',
-          time: Date.now() - 1000,
-          messages: longMessages,
-        },
-      ],
-      worlds: {
-        huideng: {
-          run: 'smoke-run',
-          events: [],
-          chats: {
-            isleXia: [{ role: 'assistant', content: '*她抬头看了一眼灯塔。*\\n船快靠岸了。\\n〔希望这封信来得及。〕' }],
-          },
+    const w2 = await postJson('/api/worlds', {
+      name: '陆时川',
+      characters: [{ templateId: 'lu', name: '陆时川', subtitle: '侦探', image: '/portraits/lu.webp', persona: '私人侦探' }],
+      scenes: [{ title: '陆时川', kind: 'dynamic', present: ['陆时川'], messages: longMessages }],
+    })
+    await postJson('/api/prefs', {
+      huideng: {
+        run: 'smoke-run',
+        events: [],
+        chats: {
+          isleXia: [{ role: 'assistant', content: '*她抬头看了一眼灯塔。*\\n船快靠岸了。\\n〔希望这封信来得及。〕' }],
         },
       },
-    }
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction('state', 'readwrite')
-      tx.objectStore('state').put(next, 'current')
-      tx.oncomplete = resolve
-      tx.onabort = () => reject(tx.error)
-    })
-    db.close()
-    location.hash = 'chat/smoke-thread-1'
+    }, 'PUT')
+    location.hash = 'world/' + w1.id
+    return { w1Id: w1.id, w2Id: w2.id }
   })()`)
   await browser.reload()
   await browser.waitFor('document.querySelectorAll(".message").length === 3')
@@ -370,15 +361,17 @@ test('browser smoke: owner login, invite registration, semantic format rendering
   assert.equal(afterHide.thirdHasTyping, false)
 
   // 5. Verify long-conversation chunked rendering ("显示更早的消息")
-  await browser.evaluate(`location.hash = 'chat/smoke-long-1'`)
+  await browser.evaluate(`location.hash = 'world/' + ${JSON.stringify(seededIds.w2Id)}`)
   await browser.waitFor('!!document.querySelector(".load-earlier")')
   const initialCount = await browser.evaluate(`document.querySelectorAll('.message').length`)
   assert.equal(initialCount, 60)
   await browser.evaluate(`document.querySelector('.load-earlier').click()`)
   await browser.waitFor('document.querySelectorAll(".message").length === 75')
 
-  // 6. Verify Worlds overview preview uses unified formatting and respects hidden thoughts
+  // 6. Verify Worlds overview shows unified worlds AND 回灯岛 tab respects hidden thoughts
   await browser.evaluate(`location.hash = 'worlds'`)
+  await browser.waitFor('document.querySelectorAll(".world-card").length >= 2')
+  await browser.evaluate(`Array.from(document.querySelectorAll('.worlds-switch button')).find(b => b.textContent.includes('回灯岛')).click()`)
   await browser.waitFor('document.querySelectorAll(".islander").length === 3')
   const worldPreview = await browser.evaluate(`document.querySelector('.islander .islander-status span').textContent`)
   assert.ok(worldPreview.includes('船快靠岸了'))
@@ -456,6 +449,155 @@ test('browser smoke: owner login, invite registration, semantic format rendering
   await browser.waitFor('location.hash === "#groups"')
   await browser.evaluate(`history.back()`)
   await browser.waitFor('location.hash === "" && !!document.querySelector(".hero")')
+
+  // 9. E2E regression: Discover preview -> first message delivered intact, <<<ECHO_STATE>>> applied,
+  //    409 conflict preserves draft without force-overwriting, and ensemble group replies persist!
+  const mockRequests = []
+  const mockLlm = createServer((req, res) => {
+    const chunks = []
+    req.on('data', c => chunks.push(c)).on('end', () => {
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      mockRequests.push(payload)
+      const sys = payload.messages?.[0]?.content || ''
+      let content = '喵，收到了！\n<<<ECHO_STATE>>>\n{"timeDeltaMin":45}'
+      if (sys.includes('现场记录员')) {
+        content = JSON.stringify({
+          turns: [
+            { speaker: '姐姐', content: '饭快好了，先洗手。' },
+            { speaker: '妈妈', content: '今天炖了排骨汤。' },
+          ],
+        })
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+    })
+  })
+  mockLlm.listen(0, '127.0.0.1')
+  await once(mockLlm, 'listening')
+  t.after(() => new Promise(r => mockLlm.close(() => r())))
+  const mockBase = `http://127.0.0.1:${mockLlm.address().port}/v1`
+
+  // Sign back in as owner so localhost mock relay is allowed
+  await browser.evaluate(`fetch('/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })`)
+  await browser.goto(`${origin}/`)
+  await browser.waitFor('document.querySelector("#login-form") && !document.querySelector("#login-form").hidden')
+  await browser.evaluate(`(() => {
+    const u = document.querySelector('#username')
+    const p = document.querySelector('#password')
+    u.value = 'admin'
+    p.value = ${JSON.stringify(ownerPassword)}
+    u.dispatchEvent(new Event('input', { bubbles: true }))
+    p.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('#login-form [type=submit]').click()
+  })()`)
+  await browser.waitFor('!!document.querySelector(".sidebar") && !!document.querySelector(".card")')
+
+  // Register mock text model & activate as default provider
+  await browser.evaluate(`(async () => {
+    const res = await fetch('/api/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'MockLLM', kind: 'relay', purpose: 'text', base: ${JSON.stringify(mockBase)}, model: 'mock-1', key: 'sk-local-mock' }),
+    })
+    const saved = await res.json()
+    const id = saved.id || saved.models?.[0]?.id
+    await fetch('/api/prefs', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider: id }),
+    })
+  })()`)
+  await browser.reload()
+  await browser.waitFor('!!document.querySelector(".card")')
+
+  // Open a Discover role card -> preview only (0 worlds created yet)
+  await browser.evaluate(`document.querySelector('.card-main').click()`)
+  await browser.waitFor('!!document.querySelector(".composer textarea")')
+  const beforeSendCount = await browser.evaluate(`fetch('/api/worlds').then(r => r.json()).then(w => w.length)`)
+  assert.equal(beforeSendCount, 0, 'pure preview must create 0 worlds')
+
+  // Send first message "我想寄一封信" -> verify model sees exact message & <<<ECHO_STATE>>> advances clock 19:30 -> 20:15
+  await browser.evaluate(`(() => {
+    const ta = document.querySelector('.composer textarea')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(ta, '我想寄一封信')
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('.composer .send').click()
+  })()`)
+  await browser.waitFor('document.querySelectorAll(".message").length === 3 && !document.querySelector(".room[aria-busy=true]")')
+
+  const firstChatReq = mockRequests.at(-1)
+  const sentUserMsgs = (firstChatReq?.messages || []).filter(m => m.role === 'user').map(m => m.content)
+  assert.ok(sentUserMsgs.includes('我想寄一封信'), `Expected model to receive exact first user message, got: ${JSON.stringify(sentUserMsgs)}`)
+  assert.ok(!sentUserMsgs.includes('（沉默，没有开口）'), 'Preview ID mismatch must NOT drop first message')
+
+  const firstReplyText = await browser.evaluate(`document.querySelectorAll('.message')[2].querySelector('.bubble').textContent`)
+  assert.ok(firstReplyText.includes('喵，收到了！'))
+  assert.ok(!firstReplyText.includes('<<<ECHO_STATE>>>'), 'State directive must be stripped from saved bubble text')
+
+  const worldsAfterFirst = await browser.evaluate(`fetch('/api/worlds').then(r => r.json())`)
+  assert.equal(worldsAfterFirst.length, 1)
+  assert.equal(worldsAfterFirst[0].clock.hour, 20)
+  assert.equal(worldsAfterFirst[0].clock.minute, 15)
+
+  // Verify 409 conflict: bump revision externally, then send -> must NOT force-write over server
+  const activeWId = worldsAfterFirst[0].id
+  await browser.evaluate(`fetch('/api/worlds/' + ${JSON.stringify(activeWId)} + '/ops', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ops: [{ op: 'update_world', data: { premise: '另一设备已修改' } }] }),
+  })`)
+  await browser.evaluate(`(() => {
+    const ta = document.querySelector('.composer textarea')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(ta, '冲突测试消息')
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('.composer .send').click()
+  })()`)
+  await browser.waitFor('!!document.querySelector(".error-box") && !document.querySelector(".room[aria-busy=true]")')
+  const worldAfterConflict = await browser.evaluate(`fetch('/api/worlds/' + ${JSON.stringify(activeWId)}).then(r => r.json())`)
+  const activeMsgsAfterConflict = worldAfterConflict.messagesByScene[worldAfterConflict.activeSceneId]
+  assert.equal(activeMsgsAfterConflict.some(m => m.content === '冲突测试消息'), false, '409 conflict MUST NOT force-commit message to server')
+  const restoredComposerVal = await browser.evaluate(`document.querySelector('.composer textarea').value`)
+  assert.equal(restoredComposerVal, '冲突测试消息', 'unsent message must be restored into composer on 409 conflict')
+
+  // Verify ensemble (同屏) multi-character turn persists BOTH replies without losing them
+  const ensembleWorld = await browser.evaluate(`(async () => {
+    const res = await fetch('/api/worlds', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '客厅同屏测试',
+        characters: [
+          { name: '姐姐', persona: '嘴硬心软的大姐' },
+          { name: '妈妈', persona: '温和的妈妈' },
+        ],
+        scenes: [{
+          title: '客厅',
+          kind: 'fixed',
+          present: ['姐姐', '妈妈'],
+          settings: { speechMode: 'ensemble', maxSpeakers: 2, autoAdvance: true },
+        }],
+      }),
+    })
+    const w = await res.json()
+    location.hash = 'world/' + w.id
+    return w
+  })()`)
+  await browser.waitFor('document.querySelector(".chat-title-stack b")?.textContent === "客厅同屏测试"')
+  await browser.evaluate(`(() => {
+    const ta = document.querySelector('.composer textarea')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(ta, '今晚吃什么？')
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('.composer .send').click()
+  })()`)
+  await browser.waitFor('document.querySelectorAll(".message").length === 3 && !document.querySelector(".room[aria-busy=true]")')
+  const ensembleAfter = await browser.evaluate(`fetch('/api/worlds/' + ${JSON.stringify(ensembleWorld.id)}).then(r => r.json())`)
+  const ensembleMsgs = ensembleAfter.messagesByScene[ensembleAfter.activeSceneId]
+  assert.equal(ensembleMsgs.length, 3, 'Ensemble replies must be persisted instead of dropped')
+  assert.equal(ensembleMsgs[1].content, '饭快好了，先洗手。')
+  assert.equal(ensembleMsgs[2].content, '今天炖了排骨汤。')
 
   assert.deepEqual(browser.pageErrors, [], `Unexpected browser runtime errors: ${browser.pageErrors.join('; ')}`)
 })

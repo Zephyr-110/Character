@@ -96,6 +96,13 @@ export function sanitizeHistoryForAudience(messages = [], audience = { kind: 'pu
   return out
 }
 
+export function isAudienceAllowed(knowers, charId) {
+  if (!charId) return true
+  if (!Array.isArray(knowers)) return true
+  if (!knowers.length) return false
+  return knowers.includes('*') || knowers.includes(charId)
+}
+
 /**
  * Filter world memories strictly by `knowers` and project this character's
  * personal belief/attitude when an event has multiple viewpoints.
@@ -105,10 +112,7 @@ export function filterMemoriesForCharacter(memories = [], charId) {
   const result = []
   for (const mem of memories) {
     if (!mem || mem.status === 'retracted') continue
-    const knowers = mem.knowers
-    if (Array.isArray(knowers) && knowers.length && charId) {
-      if (!knowers.includes('*') && !knowers.includes(charId)) continue
-    }
+    if (!isAudienceAllowed(mem.knowers, charId)) continue
     const belief = charId && mem.beliefs && typeof mem.beliefs === 'object'
       ? mem.beliefs[charId]
       : undefined
@@ -117,19 +121,62 @@ export function filterMemoriesForCharacter(memories = [], charId) {
   return result
 }
 
+function queryTerms(text) {
+  const s = stripThoughts(String(text || '')).toLowerCase()
+  return new Set([
+    ...(s.match(/[a-z0-9]{2,}/g) || []),
+    ...Array.from(s.matchAll(/(?=([\p{Script=Han}]{2}))/gu), m => m[1]),
+  ])
+}
+
+/**
+ * Rank already-authorized world memories by relevance to a thought-stripped query
+ * (or optional embedding cosine scores), always keeping `locked` memories first.
+ */
+export function rankMemoriesForQuery(memories = [], query = '', { scores, limit } = {}) {
+  if (!Array.isArray(memories) || !memories.length) return []
+  const locked = []
+  const unlocked = []
+  for (const m of memories) {
+    if (m?.locked) locked.push(m)
+    else if (m) unlocked.push(m)
+  }
+  const keys = queryTerms(query)
+  const scored = unlocked.map((mem, i) => {
+    let score = 0
+    if (Array.isArray(scores) && Number.isFinite(scores[i])) {
+      score = scores[i]
+    } else if (keys.size > 0) {
+      const memText = `${mem.content || ''} ${mem.personalView || ''}`
+      for (const k of queryTerms(memText)) {
+        if (keys.has(k)) score++
+      }
+    }
+    return { mem, score, updatedAt: Number(mem.updatedAt || mem.createdAt || 0), i }
+  })
+  scored.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt || a.i - b.i)
+  const picked = Number.isFinite(limit) && limit > 0 ? scored.slice(0, limit).map(x => x.mem) : scored.map(x => x.mem)
+  return [...locked, ...picked]
+}
+
 /**
  * Determine programmatically (0 LLM calls) whether present speakers have any
- * epistemic asymmetry (private secrets, divergent knowers/beliefs, unseen
- * messages, or character-private thoughts). When true, multi-character turns
- * MUST use isolated per-character requests rather than single-call ensemble.
+ * epistemic asymmetry (private secrets, divergent knowers/beliefs, restricted
+ * scene summaries, unseen messages, or character-private thoughts). When true,
+ * multi-character turns MUST use isolated per-character requests rather than
+ * single-call ensemble.
  */
-export function hasEpistemicDivergence(presentIds = [], messages = [], memories = []) {
+export function hasEpistemicDivergence(presentIds = [], messages = [], memories = [], summaryKnowers = null) {
   if (!Array.isArray(presentIds) || presentIds.length < 2) return false
+  if (Array.isArray(summaryKnowers) && !summaryKnowers.includes('*')) {
+    const summaryKnownCount = presentIds.filter(id => summaryKnowers.includes(id)).length
+    if (summaryKnownCount > 0 && summaryKnownCount < presentIds.length) return true
+  }
   for (const mem of memories) {
     if (!mem || mem.status === 'retracted') continue
     if (mem.scope === 'secret') return true
     if (mem.beliefs && Object.keys(mem.beliefs).length > 1) return true
-    if (Array.isArray(mem.knowers) && mem.knowers.length && !mem.knowers.includes('*')) {
+    if (Array.isArray(mem.knowers) && !mem.knowers.includes('*')) {
       const knownCount = presentIds.filter(id => mem.knowers.includes(id)).length
       if (knownCount > 0 && knownCount < presentIds.length) return true
     }

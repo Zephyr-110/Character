@@ -16,14 +16,14 @@ import { openingReplies, scenarioForRole } from './scenarios'
 import { requestChat, pictures, updateAlbum } from './storage'
 import { ArtStudio, Journal } from './studio'
 import {
-  narrator, storyOf, direct, recall, narrate, compress, compressWorld, ensembleReply,
+  narrator, storyOf, direct, recall, recallWorldMemories, narrate, compress, compressWorld, ensembleReply,
   compressionRange, generate, changeOfScene, scenePrompt,
 } from './story'
 import {
   applyServerWorldOps, commitServerTurn, undoServerTurn, replaceServerLast,
   restoreServerVersion, listServerArt,
 } from './world-api'
-import { extractStateDirective, hasEpistemicDivergence } from '../epistemic.mjs'
+import { extractStateDirective, hasEpistemicDivergence, isAudienceAllowed, stripControlBlock } from '../epistemic.mjs'
 import { baselineTurnMinutes } from '../world-clock.mjs'
 import { ConfigMenuDialog, WorldClockDialog, WorldStudioDialog } from './world-dialogs'
 import { DirectorPanel } from './director-panel'
@@ -379,6 +379,8 @@ export function Conversation({
     let next = history
     let index = 0
     let answer = ''
+    let commitStarted = false
+    let latestPresentIds = presentChars.map(ch => ch.id)
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
     const committedReplies = []
     let mergedDelta = {}
@@ -393,16 +395,32 @@ export function Conversation({
     }
 
     try {
-      // Materialize preview-only world in SQLite on first real sent message
+      // Materialize preview-only world in SQLite on first real sent message,
+      // and remap all preview character IDs in both `queue` and `next` history!
       if (currentWorld.previewOnly && onEnsureWorldPersisted) {
+        const previewWorld = currentWorld
         step('正在建立独立世界…')
-        const persisted = await onEnsureWorldPersisted(currentWorld)
+        const persisted = await onEnsureWorldPersisted(previewWorld)
         ctl.signal.throwIfAborted()
+        const idMap = new Map()
+        previewWorld.characters.forEach((oldCh, idx) => {
+          const match = persisted.characters.find(p =>
+            (oldCh.templateId && p.templateId === oldCh.templateId) || p.name === oldCh.name,
+          ) || persisted.characters[idx]
+          if (match) idMap.set(oldCh.id, match.id)
+        })
+        const remapId = id => idMap.get(id) || id
+        const remapList = list => Array.isArray(list) ? list.map(remapId) : list
         currentWorld = persisted
         currentScene = persisted.scenes.find(s => s.id === persisted.activeSceneId) || persisted.scenes[0]
-        // Map queue characters to persisted world IDs by name/template
         queue = queue.map(ch => ch === narrator ? narrator
-          : (persisted.characters.find(p => p.name === ch.name || p.templateId === ch.templateId) || ch))
+          : (persisted.characters.find(p => p.id === remapId(ch.id)) || persisted.characters[0] || ch))
+        next = next.map(m => ({
+          ...m,
+          ...(m.author ? { author: remapId(m.author) } : {}),
+          ...(Array.isArray(m.visibleTo) ? { visibleTo: remapList(m.visibleTo) } : {}),
+        }))
+        setOptimisticMsgs(next)
       }
 
       const sceneCfg = currentScene.settings || {}
@@ -411,16 +429,17 @@ export function Conversation({
         .filter(Boolean)
       const effectivePresent = presentNow.length ? presentNow : currentWorld.characters.slice(0, 1)
       const presentIds = effectivePresent.map(ch => ch.id)
+      latestPresentIds = presentIds
       const availableCast = currentWorld.characters
         .filter(ch => !presentIds.includes(ch.id))
         .map(ch => ch.name)
 
       // Auto memory compression (epistemic-aware)
-      const range = compressionRange({ through: currentScene.summaryThrough || 0 }, history, data)
+      const range = compressionRange({ through: currentScene.summaryThrough || 0 }, next, data)
       if (range && !replacing) {
         step('正在整理长期记忆…')
         try {
-          const ops = await compressWorld(currentWorld, currentScene, range, history, data, ctl.signal)
+          const ops = await compressWorld(currentWorld, currentScene, range, next, data, ctl.signal)
           ctl.signal.throwIfAborted()
           const res = await applyServerWorldOps(currentWorld.id, ops, currentWorld.revision)
           currentWorld = res.world
@@ -432,15 +451,22 @@ export function Conversation({
         }
       }
 
+      const summaryKnowers = currentScene.summaryKnowers
+      const summaryPublicForAllPresent = Boolean(currentScene.summary)
+        && presentIds.every(id => isAudienceAllowed(summaryKnowers, id))
       const summaryCtx = currentScene.summary ? `前情提要：${currentScene.summary}` : ''
-      const sharedCtx = [currentWorld.premise && `世界背景：${currentWorld.premise}`, currentScene.description && `当前场景：${currentScene.description}`, summaryCtx].filter(Boolean).join('\n')
+      const sharedCtx = [
+        currentWorld.premise && `世界背景：${currentWorld.premise}`,
+        currentScene.description && `当前场景：${currentScene.description}`,
+        summaryPublicForAllPresent && summaryCtx,
+      ].filter(Boolean).join('\n')
 
       // Hybrid group scheduler:
       // Use 1-call ensemble ONLY when user/scene wants 'ensemble' AND zero epistemic divergence exists!
       const isNarratorOnly = queue.length === 1 && queue[0] === narrator
       const canTryEnsemble = !replacing && !isNarratorOnly && choose && effectivePresent.length > 1
         && effectiveSpeechMode === 'ensemble'
-        && !hasEpistemicDivergence(presentIds, next.slice(-12), currentWorld.memories)
+        && !hasEpistemicDivergence(presentIds, next.slice(-12), currentWorld.memories, summaryKnowers)
 
       if (canTryEnsemble) {
         step('正在生成多人同屏互动…')
@@ -448,11 +474,13 @@ export function Conversation({
           const turns = await ensembleReply(effectivePresent, next, sharedCtx, data, ctl.signal, sceneCfg.maxSpeakers || 2)
           ctl.signal.throwIfAborted()
           for (const turn of turns) {
-            const { cleanText, stateDelta } = extractStateDirective(turn.content)
+            const { text: cleanText, directive: stateDelta } = extractStateDirective(turn.content)
             mergeDelta(mergeDeltaPermissions(stateDelta, sceneCfg))
+            const finalContent = cleanText || stripControlBlock(turn.content).trim()
+            if (!finalContent) continue
             const attribution = { author: turn.character.id, speaker: turn.character.name, visibleTo: presentIds }
-            committedReplies.push({ ...attribution, content: cleanText })
-            next = [...next, withAnswer(null, cleanText, attribution, false)]
+            committedReplies.push({ ...attribution, content: finalContent })
+            next = [...next, withAnswer(null, finalContent, attribution, false)]
           }
           setOptimisticMsgs(next)
           setSettledIndex(next.length - 1)
@@ -495,14 +523,18 @@ export function Conversation({
         } else {
           const liveChar = currentWorld.characters.find(ch => ch.id === character.id) || character
           const multiNow = effectivePresent.length > 1
+          const recalledMemories = await recallWorldMemories(currentWorld.memories, liveChar.id, next, data, ctl.signal, warn)
+          ctl.signal.throwIfAborted()
+          const charCanSeeSummary = Boolean(currentScene.summary) && isAudienceAllowed(summaryKnowers, liveChar.id)
           await requestChat({
             character: liveChar,
             messages: next,
             nickname: data.nickname,
             provider: currentModel.id,
             memory: data.memory,
-            context: summaryCtx,
-            through: currentScene.summaryThrough || 0,
+            context: charCanSeeSummary ? summaryCtx : undefined,
+            summaryKnowers,
+            through: charCanSeeSummary ? (currentScene.summaryThrough || 0) : 0,
             world: { name: currentWorld.name, premise: currentWorld.premise, rules: currentWorld.rules },
             playerProfile: currentWorld.playerProfile,
             clock: currentWorld.clock,
@@ -516,7 +548,8 @@ export function Conversation({
             group: multiNow ? { name: currentScene.title, scene: currentScene.description || currentWorld.premise, members: effectivePresent.map(m => m.name) } : undefined,
             characterConfig: liveChar.config,
             sceneConfig: sceneCfg,
-            worldMemories: currentWorld.memories,
+            worldMemories: recalledMemories,
+            memoriesRanked: true,
             relations: buildCharRelations(currentWorld, liveChar),
             direction: currentWorld.directorNotes,
             tempDirection: currentScene.tempDirection,
@@ -532,10 +565,10 @@ export function Conversation({
         if (stream.current !== ctl) return
         ctl.signal.throwIfAborted()
 
-        const { cleanText, stateDelta } = extractStateDirective(answer)
+        const { text: cleanText, directive: stateDelta } = extractStateDirective(answer)
         const allowedDelta = mergeDeltaPermissions(stateDelta, sceneCfg)
         mergeDelta(allowedDelta)
-        const finalContent = cleanText || answer.trim()
+        const finalContent = cleanText || stripControlBlock(answer).trim()
         const attribution = {
           author: character.id,
           speaker: character.name,
@@ -557,6 +590,7 @@ export function Conversation({
       const finalDelta = Object.keys(mergedDelta).length ? mergedDelta : null
 
       // Persist atomically to SQLite
+      commitStarted = true
       if (replacing && committedReplies.length) {
         const lastRep = committedReplies.at(-1)
         const updated = await replaceServerLast(currentWorld.id, currentScene.id, {
@@ -597,30 +631,58 @@ export function Conversation({
     } catch (err) {
       if (stream.current !== ctl) return
       activePacer?.stop()
-      // Save interrupted partial fragment if user clicked Stop mid-reply
-      if (answer.trim() && !replacing && index < queue.length) {
-        const character = queue[index]
-        const { cleanText } = extractStateDirective(answer)
-        const finalContent = cleanText || answer.trim()
-        committedReplies.push({ author: character.id, speaker: character.name, content: finalContent, interrupted: true })
-        next = [...next, withAnswer(null, finalContent, { author: character.id, speaker: character.name }, true)]
-        setOptimisticMsgs(next)
-      }
-      if (!replacing && currentWorld && !currentWorld.previewOnly && (userText !== null || committedReplies.length)) {
-        try {
-          const res = await commitServerTurn(currentWorld.id, currentScene.id, {
-            userMessage: userText !== null ? { content: userText } : null,
-            assistantMessages: committedReplies,
-            stateDelta: null,
-          })
-          setOptimisticMsgs(null)
-          onWorldUpdated?.(res.world)
-        } catch { /* ignore fallback commit error */ }
-      }
+
+      // On 409 optimistic concurrency conflict, NEVER force-write over the server!
       if (err?.status === 409) {
+        setOptimisticMsgs(null)
+        if (!replacing && userText) setRestoredDraft({ id: Date.now(), text: userText })
         setConflictNotice(true)
-        setError('当前世界已在另一台设备更新，请刷新同步后重试。')
-      } else if (ctl.signal.aborted && replacing) {
+        setError('当前世界已在另一台设备更新，你的输入已保留在输入框，请点「同步最新」后再发。')
+        return
+      }
+
+      // Save interrupted partial fragment ONLY if streaming stopped BEFORE commit started,
+      // preserving exact `visibleTo` and `expectedRevision` so we never overwrite conflicts.
+      if (!commitStarted && !replacing && currentWorld && !currentWorld.previewOnly) {
+        if (answer.trim() && index < queue.length) {
+          const character = queue[index]
+          const { text: cleanText } = extractStateDirective(answer)
+          const finalContent = cleanText || stripControlBlock(answer).trim()
+          if (finalContent) {
+            committedReplies.push({
+              author: character.id,
+              speaker: character.name,
+              visibleTo: latestPresentIds,
+              content: finalContent,
+              interrupted: true,
+            })
+            next = [...next, withAnswer(null, finalContent, { author: character.id, speaker: character.name, visibleTo: latestPresentIds }, true)]
+            setOptimisticMsgs(next)
+          }
+        }
+        if (userText !== null || committedReplies.length) {
+          try {
+            const res = await commitServerTurn(currentWorld.id, currentScene.id, {
+              userMessage: userText !== null ? { content: userText, visibleTo: latestPresentIds } : null,
+              assistantMessages: committedReplies,
+              stateDelta: null,
+              expectedRevision: currentWorld.revision,
+            })
+            setOptimisticMsgs(null)
+            onWorldUpdated?.(res.world)
+          } catch (commitErr) {
+            if (commitErr?.status === 409) {
+              setOptimisticMsgs(null)
+              if (userText) setRestoredDraft({ id: Date.now(), text: userText })
+              setConflictNotice(true)
+              setError('当前世界已在另一台设备更新，请同步最新后再继续。')
+              return
+            }
+          }
+        }
+      }
+
+      if (ctl.signal.aborted && replacing) {
         warn('已停止生成，原回复已保留。')
       } else {
         setError(ctl.signal.aborted ? '已停止生成。' : err instanceof TypeError ? '无法连接服务，请确认 Echo 正在运行。' : (err?.message || '生成失败，请重试。'))

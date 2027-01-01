@@ -183,6 +183,7 @@ export function openWorldStore(directory, options = {}) {
       wallpaper_id TEXT NOT NULL DEFAULT '',
       summary TEXT NOT NULL DEFAULT '',
       summary_through INTEGER NOT NULL DEFAULT 0,
+      summary_knowers_json TEXT NOT NULL DEFAULT '["*"]',
       temp_direction TEXT NOT NULL DEFAULT '',
       last_undoable_turn_id TEXT NOT NULL DEFAULT '',
       legacy_branch TEXT NOT NULL DEFAULT '',
@@ -259,6 +260,12 @@ export function openWorldStore(directory, options = {}) {
     CREATE INDEX IF NOT EXISTS idx_art_scene ON art_assets(user_id, scene_id);
   `)
 
+  // Safe schema migration for existing SQLite databases created before summary_knowers_json
+  const sceneCols = db.prepare('PRAGMA table_info(scenes)').all()
+  if (!sceneCols.some(col => col.name === 'summary_knowers_json')) {
+    db.exec(`ALTER TABLE scenes ADD COLUMN summary_knowers_json TEXT NOT NULL DEFAULT '["*"]'`)
+  }
+
   function quotasFor(user) {
     if (user?.role === 'owner') {
       return {
@@ -304,14 +311,22 @@ export function openWorldStore(directory, options = {}) {
     }
   }
 
+  let txDepth = 0
   function tx(fn) {
-    db.exec('BEGIN IMMEDIATE')
+    const outer = txDepth === 0
+    const sp = outer ? null : `sp_${txDepth}`
+    db.exec(outer ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`)
+    txDepth++
     try {
       const result = fn()
-      db.exec('COMMIT')
+      txDepth--
+      db.exec(outer ? 'COMMIT' : `RELEASE SAVEPOINT ${sp}`)
       return result
     } catch (err) {
-      try { db.exec('ROLLBACK') } catch { /* ignore */ }
+      txDepth--
+      try {
+        db.exec(outer ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}`)
+      } catch { /* ignore */ }
       throw err
     }
   }
@@ -482,6 +497,7 @@ export function openWorldStore(directory, options = {}) {
       wallpaperId: r.wallpaper_id || '',
       summary: r.summary || '',
       summaryThrough: r.summary_through || 0,
+      summaryKnowers: parseJson(r.summary_knowers_json, ['*']),
       tempDirection: r.temp_direction || '',
       lastUndoableTurnId: r.last_undoable_turn_id || '',
       legacyBranch: r.legacy_branch || '',
@@ -780,10 +796,16 @@ export function openWorldStore(directory, options = {}) {
             ? [...new Set(s.present.map(p => resolveParty(p)).filter(id => id && id !== 'player'))]
             : charIds
         const effectivePresent = presentIds.length ? presentIds : charIds.slice(0, 1)
+        const hasExplicitSummaryKnowers = Array.isArray(s.summaryKnowers)
+        const summaryKnowers = !hasExplicitSummaryKnowers
+          ? ['*']
+          : s.summaryKnowers.includes('*')
+            ? ['*']
+            : [...new Set(s.summaryKnowers.map(k => resolveParty(k)).filter(k => k && k !== 'player'))]
         db.prepare(`
           INSERT INTO scenes
-            (id, world_id, user_id, kind, title, location, description, present_ids_json, settings_json, wallpaper_id, summary, summary_through, temp_direction, last_undoable_turn_id, legacy_branch, revision, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 1, ?, ?)
+            (id, world_id, user_id, kind, title, location, description, present_ids_json, settings_json, wallpaper_id, summary, summary_through, summary_knowers_json, temp_direction, last_undoable_turn_id, legacy_branch, revision, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 1, ?, ?)
         `).run(
           sceneId, worldId, user.userId,
           s.kind === 'fixed' ? 'fixed' : 'dynamic',
@@ -795,6 +817,7 @@ export function openWorldStore(directory, options = {}) {
           cleanStr(s.wallpaperId, 64),
           cleanStr(s.summary, 1600),
           Math.max(0, Math.floor(Number(s.summaryThrough) || 0)),
+          JSON.stringify(summaryKnowers),
           cleanStr(s.tempDirection, 400),
           cleanStr(s.legacyBranch, 60),
           ts, ts,
@@ -894,11 +917,17 @@ export function openWorldStore(directory, options = {}) {
       }
       const ts = now()
       const applied = []
+      let timelineMutated = false
+      const TIMELINE_OPS = new Set([
+        'set_clock', 'advance_clock', 'upsert_character', 'promote_npc',
+        'delete_character', 'move_characters', 'delete_scene', 'reset_world_story',
+      ])
 
       for (const rawOp of ops) {
         if (!rawOp || typeof rawOp !== 'object') continue
         const op = String(rawOp.op || '').trim()
         const data = rawOp.data && typeof rawOp.data === 'object' ? rawOp.data : rawOp
+        if (TIMELINE_OPS.has(op)) timelineMutated = true
 
         if (op === 'update_world') {
           const cur = db.prepare('SELECT * FROM worlds WHERE id = ? AND user_id = ?').get(worldId, user.userId)
@@ -1073,9 +1102,14 @@ export function openWorldStore(directory, options = {}) {
           const nextPresent = Array.isArray(data.presentIds)
             ? [...new Set(data.presentIds.map(p => resolveCharRef(worldId, user.userId, p)).filter(id => id && id !== 'player'))]
             : parseJson(cur.present_ids_json, [])
+          const nextSummaryKnowers = Array.isArray(data.summaryKnowers)
+            ? (data.summaryKnowers.includes('*')
+                ? ['*']
+                : [...new Set(data.summaryKnowers.map(k => resolveCharRef(worldId, user.userId, k)).filter(id => id && id !== 'player'))])
+            : parseJson(cur.summary_knowers_json, ['*'])
           db.prepare(`
             UPDATE scenes
-            SET title = ?, location = ?, description = ?, present_ids_json = ?, settings_json = ?, wallpaper_id = ?, summary = ?, summary_through = ?, temp_direction = ?, revision = revision + 1, updated_at = ?
+            SET title = ?, location = ?, description = ?, present_ids_json = ?, settings_json = ?, wallpaper_id = ?, summary = ?, summary_through = ?, summary_knowers_json = ?, temp_direction = ?, revision = revision + 1, updated_at = ?
             WHERE id = ? AND world_id = ? AND user_id = ?
           `).run(
             data.title !== undefined ? cleanStr(data.title, 40) || cur.title : cur.title,
@@ -1086,6 +1120,7 @@ export function openWorldStore(directory, options = {}) {
             data.wallpaperId !== undefined ? cleanStr(data.wallpaperId, 64) : cur.wallpaper_id,
             data.summary !== undefined ? cleanStr(data.summary, 1600) : cur.summary,
             data.summaryThrough !== undefined ? Math.max(0, Math.floor(Number(data.summaryThrough) || 0)) : cur.summary_through,
+            JSON.stringify(nextSummaryKnowers),
             data.tempDirection !== undefined ? cleanStr(data.tempDirection, 400) : cur.temp_direction,
             ts, sid, worldId, user.userId,
           )
@@ -1128,7 +1163,7 @@ export function openWorldStore(directory, options = {}) {
         } else if (op === 'reset_world_story') {
           db.prepare("DELETE FROM messages WHERE world_id = ? AND user_id = ? AND channel = 'main'").run(worldId, user.userId)
           db.prepare("DELETE FROM world_memories WHERE world_id = ? AND user_id = ? AND origin = 'compressed'").run(worldId, user.userId)
-          db.prepare("UPDATE scenes SET summary = '', summary_through = 0, temp_direction = '', last_undoable_turn_id = '', updated_at = ? WHERE world_id = ? AND user_id = ?")
+          db.prepare(`UPDATE scenes SET summary = '', summary_through = 0, summary_knowers_json = '["*"]', temp_direction = '', last_undoable_turn_id = '', updated_at = ? WHERE world_id = ? AND user_id = ?`)
             .run(ts, worldId, user.userId)
           applied.push(rawOp.summary || '已重置世界剧情（保留设定、人物与初始记忆）')
         } else {
@@ -1136,6 +1171,9 @@ export function openWorldStore(directory, options = {}) {
         }
       }
 
+      if (timelineMutated) {
+        db.prepare("UPDATE scenes SET last_undoable_turn_id = '' WHERE world_id = ? AND user_id = ?").run(worldId, user.userId)
+      }
       bumpWorld(worldId, user.userId, ts)
       return { world: getWorld(user, worldId), applied }
     })
@@ -1268,6 +1306,9 @@ export function openWorldStore(directory, options = {}) {
         db.prepare('UPDATE messages SET state_delta_json = ? WHERE id = ?').run(JSON.stringify(undoSnapshot), userMsgId)
       }
 
+      // Clear undo markers across ALL scenes of this world so only the single
+      // latest turn on the shared world timeline can be undone.
+      db.prepare("UPDATE scenes SET last_undoable_turn_id = '' WHERE world_id = ? AND user_id = ?").run(worldId, user.userId)
       db.prepare('UPDATE scenes SET last_undoable_turn_id = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND world_id = ?')
         .run(tid, ts, sceneId, worldId)
       bumpWorld(worldId, user.userId, ts)
@@ -1680,61 +1721,141 @@ export function openWorldStore(directory, options = {}) {
     }
   }
 
+  function parseArtDataUrl(dataUrl) {
+    const match = typeof dataUrl === 'string' && dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/)
+    if (!match) throw new ChatError('无效的图片数据格式。', 400)
+    const mime = match[1]
+    const ext = mime === 'image/png' ? 'png' : mime === 'image/jpeg' ? 'jpg' : 'webp'
+    const buf = Buffer.from(match[2], 'base64')
+    if (buf.length > 10 * 1024 * 1024) throw new ChatError('单张图片不能超过 10 MB。', 413)
+    return { mime, ext, buf }
+  }
+
   function importBackup(user, bundle, builtInRoster = []) {
     if (!bundle || typeof bundle !== 'object') throw new ChatError('备份文件无效。', 400)
     if (bundle.format !== 'echo-world-backup') {
       return migrateLegacyBundle(user, bundle, builtInRoster)
     }
+    if (bundle.worlds !== undefined && !Array.isArray(bundle.worlds)) throw new ChatError('备份中的 worlds 格式无效。', 400)
+    if (bundle.templates !== undefined && !Array.isArray(bundle.templates)) throw new ChatError('备份中的 templates 格式无效。', 400)
+    if (bundle.art !== undefined && !Array.isArray(bundle.art)) throw new ChatError('备份中的 art 格式无效。', 400)
 
-    // Clear user's existing worlds & art before full restore
-    const existingWorlds = db.prepare('SELECT id FROM worlds WHERE user_id = ?').all(user.userId)
-    for (const w of existingWorlds) deleteWorld(user, w.id)
-    const leftoverArt = db.prepare('SELECT id FROM art_assets WHERE user_id = ?').all(user.userId)
-    for (const a of leftoverArt) deleteArt(user, a.id)
-    db.prepare('DELETE FROM custom_templates WHERE user_id = ?').run(user.userId)
+    const templatesIn = Array.isArray(bundle.templates) ? bundle.templates : []
+    const worldsIn = Array.isArray(bundle.worlds) ? bundle.worlds : []
+    const artIn = Array.isArray(bundle.art) ? bundle.art.filter(a => a && typeof a === 'object') : []
 
-    const worldIdMap = new Map()
-    const sceneIdMap = new Map()
-    if (bundle.prefs) savePrefs(user, bundle.prefs)
-    for (const t of (Array.isArray(bundle.templates) ? bundle.templates : [])) upsertTemplate(user, t)
-    for (const w of (Array.isArray(bundle.worlds) ? bundle.worlds : [])) {
-      const oldWorldId = w.id
-      const { id: _wid, ...worldRest } = w
-      const scenesIn = (w.scenes || []).map(s => {
-        const { id: oldSceneId, ...sceneRest } = s
-        const newSceneId = randomUUID()
-        if (oldSceneId) sceneIdMap.set(oldSceneId, newSceneId)
-        const rawMsgs = w.messagesByScene?.[oldSceneId] || []
-        return {
-          ...sceneRest,
-          id: newSceneId,
-          messages: rawMsgs.map(({ id: _mid, ...msgRest }) => msgRest),
+    // 1. Validate quotas and decode all art BEFORE mutating any DB rows or deleting old files.
+    const { textBytes: textLimit, artLimit } = quotasFor(user)
+    if (artLimit && artIn.length > artLimit) {
+      throw new ChatError(`备份包含 ${artIn.length} 张图片，超出账号配额上限（${artLimit} 张），未改动原有存档。`, 413)
+    }
+    if (textLimit) {
+      const approxText = JSON.stringify({ templates: templatesIn, worlds: worldsIn }).length
+      if (approxText > textLimit) {
+        const mb = (textLimit / (1024 * 1024)).toFixed(1)
+        throw new ChatError(`备份文本超出账号配额上限（${mb} MB），未改动原有存档。`, 413)
+      }
+    }
+    const decodedArt = artIn.map(a => {
+      if (!a.dataUrl) throw new ChatError('备份中的图片缺少数据内容，已中止恢复。', 400)
+      return { meta: a, ...parseArtDataUrl(a.dataUrl) }
+    })
+
+    // 2. Stage new art binaries under fresh UUID filenames before touching existing files.
+    const safeUserDir = user.userId.replace(/[^a-zA-Z0-9_-]/g, '_')
+    const userDir = join(artRoot, safeUserDir)
+    if (decodedArt.length) mkdirSync(userDir, { recursive: true, mode: 0o700 })
+    const stagedArt = []
+    let oldArtFiles = []
+    try {
+      for (const item of decodedArt) {
+        const artId = randomUUID()
+        const fileName = `${safeUserDir}/${artId}.${item.ext}`
+        writeFileSync(join(artRoot, fileName), item.buf, { mode: 0o600 })
+        stagedArt.push({ artId, fileName, mime: item.mime, bytes: item.buf.length, meta: item.meta })
+      }
+
+      // 3. Execute ALL deletes and restores atomically inside ONE SQLite transaction.
+      const snapshot = tx(() => {
+        oldArtFiles = db.prepare('SELECT file_name FROM art_assets WHERE user_id = ?')
+          .all(user.userId).map(r => r.file_name)
+
+        db.prepare('DELETE FROM art_assets WHERE user_id = ?').run(user.userId)
+        db.prepare('DELETE FROM worlds WHERE user_id = ?').run(user.userId)
+        db.prepare('DELETE FROM custom_templates WHERE user_id = ?').run(user.userId)
+
+        const worldIdMap = new Map()
+        const sceneIdMap = new Map()
+        if (bundle.prefs) savePrefs(user, bundle.prefs)
+        for (const t of templatesIn) upsertTemplate(user, t)
+        for (const w of worldsIn) {
+          if (!w || typeof w !== 'object') throw new ChatError('备份中包含损坏的世界条目，已中止恢复。', 400)
+          const oldWorldId = w.id
+          const { id: _wid, ...worldRest } = w
+          const scenesIn = (Array.isArray(w.scenes) ? w.scenes : []).map(s => {
+            const { id: oldSceneId, ...sceneRest } = s
+            const newSceneId = randomUUID()
+            if (oldSceneId) sceneIdMap.set(oldSceneId, newSceneId)
+            const rawMsgs = w.messagesByScene?.[oldSceneId] || []
+            return {
+              ...sceneRest,
+              id: newSceneId,
+              messages: rawMsgs.map(({ id: _mid, ...msgRest }) => msgRest),
+            }
+          })
+          const created = createWorld(user, {
+            ...worldRest,
+            scenes: scenesIn,
+          })
+          if (oldWorldId) worldIdMap.set(oldWorldId, created.id)
+          if (w.activeSceneId && sceneIdMap.has(w.activeSceneId)) {
+            db.prepare('UPDATE worlds SET active_scene_id = ? WHERE id = ? AND user_id = ?')
+              .run(sceneIdMap.get(w.activeSceneId), created.id, user.userId)
+          }
+          for (const dm of (Array.isArray(w.directorMessages) ? w.directorMessages : [])) {
+            appendDirectorExchange(user, created.id, {
+              userContent: dm.role === 'user' ? dm.content : '',
+              assistantContent: dm.role === 'assistant' ? dm.content : '',
+              sceneId: sceneIdMap.get(dm.sceneId) || created.activeSceneId,
+            })
+          }
         }
+        const ts = now()
+        for (const item of stagedArt) {
+          const a = item.meta
+          db.prepare(`
+            INSERT INTO art_assets (id, user_id, world_id, scene_id, owner_id, at_seq, prompt, size, star, mime, file_name, bytes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            item.artId, user.userId,
+            worldIdMap.get(a.worldId) || '',
+            sceneIdMap.get(a.sceneId) || '',
+            cleanStr(a.ownerId, 64),
+            Math.max(0, Math.floor(Number(a.atSeq) || 0)),
+            cleanStr(a.prompt, 5500),
+            cleanStr(a.size, 24, '1536x1024'),
+            a.star ? 1 : 0,
+            item.mime,
+            item.fileName,
+            item.bytes,
+            Number(a.time) || ts,
+          )
+        }
+        return getSyncSnapshot(user)
       })
-      const created = createWorld(user, {
-        ...worldRest,
-        scenes: scenesIn,
-      })
-      if (oldWorldId) worldIdMap.set(oldWorldId, created.id)
-      for (const dm of (w.directorMessages || [])) {
-        appendDirectorExchange(user, created.id, {
-          userContent: dm.role === 'user' ? dm.content : '',
-          assistantContent: dm.role === 'assistant' ? dm.content : '',
-          sceneId: sceneIdMap.get(dm.sceneId) || created.activeSceneId,
-        })
+
+      // 4. Only unlink old art files AFTER SQLite COMMIT succeeds!
+      for (const fileName of oldArtFiles) {
+        try { unlinkSync(join(artRoot, fileName)) } catch { /* ignore */ }
       }
-    }
-    for (const a of (Array.isArray(bundle.art) ? bundle.art : [])) {
-      if (a?.dataUrl) {
-        const { id: _aid, ...artRest } = a
-        saveArt(user, {
-          ...artRest,
-          worldId: worldIdMap.get(a.worldId) || '',
-          sceneId: sceneIdMap.get(a.sceneId) || '',
-        })
+      return { restored: true, snapshot }
+    } catch (err) {
+      // Clean up any newly staged files on failure; original DB & files remain untouched!
+      for (const item of stagedArt) {
+        try { unlinkSync(join(artRoot, item.fileName)) } catch { /* ignore */ }
       }
+      throw err
     }
-    return { restored: true, snapshot: getSyncSnapshot(user) }
   }
 
   function close() {
