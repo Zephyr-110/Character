@@ -36,7 +36,7 @@ export function isMessageVisibleTo(message, charId) {
   return list.includes('*') || list.includes(charId)
 }
 
-function isAuthoredByCharacter(message, { charId, charName }) {
+export function isAuthoredByCharacter(message, { charId, charName }) {
   if (message?.role !== 'assistant') return false
   if (message.author && charId) return message.author === charId
   if (!message.author && charName) {
@@ -91,6 +91,23 @@ export function sanitizeHistoryForAudience(messages = [], audience = { kind: 'pu
   const out = []
   for (const msg of messages) {
     const cleaned = sanitizeMessageForAudience(msg, audience)
+    if (cleaned) out.push(cleaned)
+  }
+  return out
+}
+
+/**
+ * Filter messages to ONLY those witnessed by EVERY character in `presentIds`,
+ * stripping all thoughts and hidden control blocks. Any historical private chat
+ * unseen by all (or some) currently present characters is completely excluded.
+ */
+export function filterMessagesVisibleToAll(messages = [], presentIds = []) {
+  const ids = Array.isArray(presentIds) ? presentIds.filter(Boolean) : []
+  const out = []
+  for (const msg of messages) {
+    if (!msg || typeof msg.content !== 'string') continue
+    if (ids.length && !ids.every(id => isMessageVisibleTo(msg, id))) continue
+    const cleaned = sanitizeMessageForAudience(msg, { kind: 'public' })
     if (cleaned) out.push(cleaned)
   }
   return out
@@ -174,17 +191,19 @@ export function hasEpistemicDivergence(presentIds = [], messages = [], memories 
   }
   for (const mem of memories) {
     if (!mem || mem.status === 'retracted') continue
-    if (mem.scope === 'secret') return true
-    if (mem.beliefs && Object.keys(mem.beliefs).length > 1) return true
-    if (Array.isArray(mem.knowers) && !mem.knowers.includes('*')) {
-      const knownCount = presentIds.filter(id => mem.knowers.includes(id)).length
-      if (knownCount > 0 && knownCount < presentIds.length) return true
+    const knownCount = presentIds.filter(id => isAudienceAllowed(mem.knowers, id)).length
+    if (mem.scope === 'secret' && knownCount > 0) return true
+    if (mem.beliefs && typeof mem.beliefs === 'object') {
+      const presentBeliefs = presentIds.filter(id => Boolean(mem.beliefs[id]))
+      if (presentBeliefs.length > 0 || Object.keys(mem.beliefs).length > 1) return true
     }
+    if (knownCount > 0 && knownCount < presentIds.length) return true
   }
   for (const msg of messages) {
     if (Array.isArray(msg?.visibleTo) && msg.visibleTo.length && !msg.visibleTo.includes('*')) {
       const seenCount = presentIds.filter(id => msg.visibleTo.includes(id)).length
       if (seenCount > 0 && seenCount < presentIds.length) return true
+      if (seenCount === 0) continue
     }
     if (msg?.role === 'assistant' && typeof msg.content === 'string' && msg.content.includes('〔')) {
       return true

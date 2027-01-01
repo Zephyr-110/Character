@@ -1,7 +1,15 @@
 import { post,streamText,storePicture } from './storage.js'
 import { saveServerArt } from './world-api.js'
 import { plainMessageText, previewMessageText } from './message-format.js'
-import { filterMemoriesForCharacter, rankMemoriesForQuery, sanitizeHistoryForAudience, stripThoughts } from '../epistemic.mjs'
+import {
+  filterMemoriesForCharacter,
+  filterMessagesVisibleToAll,
+  formatDialogueTranscript,
+  isAudienceAllowed,
+  rankMemoriesForQuery,
+  sanitizeHistoryForAudience,
+  stripThoughts,
+} from '../epistemic.mjs'
 
 export const narrator={id:'narrator',name:'旁白'}
 export function storyOf(t) {
@@ -53,6 +61,66 @@ export function compressionRange(story,messages,settings,manual=false) {
   let stop=story.through, budget=32000
   while(stop<end && budget>=messages[stop].content.length+60) budget-=messages[stop++].content.length+60
   return stop>story.through ? [story.through,stop] : null
+}
+
+/**
+ * Group main-channel messages into complete dialogue turns starting at `from`.
+ * One user send + all resulting character replies, narrations, and multi-bubbles = 1 turn.
+ * A trailing unanswered user message (in-flight) has `completed: false`.
+ */
+export function splitTurns(messages = [], from = 0) {
+  const startAt = Math.max(0, Math.min(from, messages.length))
+  const turns = []
+  let current = null
+  for (let i = startAt; i < messages.length; i++) {
+    const m = messages[i]
+    if (m?.role === 'user') {
+      if (current) {
+        current.completed = true
+        turns.push(current)
+      }
+      current = { start: i, end: i + 1, turnId: m.turnId || '', completed: false }
+    } else if (current) {
+      current.end = i + 1
+      current.completed = true
+    }
+  }
+  if (current) turns.push(current)
+  return turns
+}
+
+/**
+ * Turn-based compression planner for Unified Worlds:
+ * - Default: retain 16 complete turns, trigger at 24 unarchived complete turns,
+ *   compress earliest 8 complete turns (leaving 16 complete turns + any in-flight user msg).
+ * - Always excludes `scene.lastUndoableTurnId` so manual/auto compression never archives
+ *   a turn that can still be undone.
+ */
+export function worldCompressionRange(scene, messages = [], settings = {}, { manual = false } = {}) {
+  const through = Math.max(0, Math.min(Math.floor(Number(scene?.summaryThrough || 0)), messages.length))
+  const retainTurns = Math.max(4, Math.min(60, Math.floor(Number(settings?.memory || 16))))
+  const thresholdTurns = Math.max(retainTurns + 2, Math.min(120, Math.floor(Number(settings?.threshold || 24))))
+
+  const undoTurnId = scene?.lastUndoableTurnId || ''
+  const undoIdx = undoTurnId ? messages.findIndex(m => m?.turnId === undoTurnId) : -1
+  const eligibleEnd = undoIdx >= 0 ? undoIdx : messages.length
+
+  if (manual) {
+    const eligibleCompleted = splitTurns(messages.slice(0, eligibleEnd), through).filter(t => t.completed)
+    if (!eligibleCompleted.length) return null
+    const end = eligibleCompleted.at(-1).end
+    return end > through ? [through, end] : null
+  }
+
+  if (!settings?.autoMemory) return null
+  const completedAll = splitTurns(messages, through).filter(t => t.completed)
+  if (completedAll.length < thresholdTurns) return null
+
+  const compressCount = completedAll.length - retainTurns
+  if (compressCount <= 0) return null
+  const targetEnd = completedAll[compressCount - 1].end
+  const safeEnd = Math.min(targetEnd, eligibleEnd)
+  return safeEnd > through ? [through, safeEnd] : null
 }
 
 export async function compress(story,range,messages,c,data,signal) {
@@ -111,8 +179,11 @@ export async function recall(story,messages,data,signal,warn) {
     .filter(Boolean).join('\n').slice(0,18000)
 }
 
-export async function direct(c,messages,context,data,signal,maxSpeakers=2) {
-  const source=`可供选择的群成员：${c.members.map(m=>m.name+'（'+m.subtitle+'）').join('、')}\n最多选择 ${maxSpeakers} 位最适合接话的角色。\n${context}\n${lines(messages.slice(-8),c.name).slice(-8000)}`
+export async function direct(c,messages,context,data,signal,maxSpeakers=2,presentIds=null) {
+  const filtered = Array.isArray(presentIds) && presentIds.length
+    ? filterMessagesVisibleToAll(messages, presentIds)
+    : messages
+  const source=`可供选择的群成员：${c.members.map(m=>m.name+'（'+m.subtitle+'）').join('、')}\n最多选择 ${maxSpeakers} 位最适合接话的角色。\n${context}\n${lines(filtered.slice(-16),c.name).slice(-12000)}`
   const result=parse(await task(data.provider,'director',source,signal))
   const limit=Math.max(1,Math.min(6,Number(maxSpeakers)||2))
   const picks=Array.isArray(result.speakers) ? [...new Set(result.speakers)].map(n=>c.members.find(m=>m.name===n)).filter(Boolean).slice(0,limit) : []
@@ -127,18 +198,157 @@ export async function direct(c,messages,context,data,signal,maxSpeakers=2) {
   return picks
 }
 
-export async function ensembleReply(members, messages, context, data, signal, maxSpeakers = 2) {
-  const castText = members.map(m => `- ${m.name}（${m.subtitle || '角色'}）：${(m.persona || '').slice(0, 260)}`).join('\n')
-  const source = `在场人物：\n${castText}\n\n${context}\n\n【近期公开对话】\n${lines(messages.slice(-10), members[0]?.name || '').slice(-10000)}\n\n请只选最自然的 1 至 ${Math.max(1, Math.min(3, maxSpeakers))} 位在场人物发言，保持风格鲜明且彼此不同。`
-  const result = parse(await task(data.provider, 'ensemble', source, signal))
+export async function recallPublicMemories(memories, presentIds, visibleMessages, data, signal, warn = () => {}) {
+  const ids = Array.isArray(presentIds) ? presentIds.filter(Boolean) : []
+  const authorized = (Array.isArray(memories) ? memories : []).filter(m => {
+    if (!m || m.status === 'retracted') return false
+    if (m.scope === 'secret') return false
+    if (m.beliefs && typeof m.beliefs === 'object' && Object.keys(m.beliefs).length > 0) return false
+    return ids.every(id => isAudienceAllowed(m.knowers, id))
+  })
+  if (!authorized.length) return []
+  const query = visibleMessages.slice(-3).map(m => stripThoughts(m.content || '')).join(' ').slice(-1000)
+  const locked = authorized.filter(m => m.locked)
+  const unlocked = authorized.filter(m => !m.locked)
+  if (!unlocked.length) return locked
+
+  const preselected = rankMemoriesForQuery(unlocked, query, { limit: 64 })
+  let selected = preselected.slice(0, 24)
+  if (data?.vectorProvider && unlocked.length > 8 && query.trim()) {
+    try {
+      const inputs = [query, ...preselected.map(m => m.content)]
+      const { scores } = await post('vectors', { provider: data.vectorProvider, inputs }, signal)
+      selected = rankMemoriesForQuery(preselected, query, { scores, limit: 24 })
+    } catch (e) {
+      if (signal?.aborted) throw e
+      warn('向量检索失败，已切换到本地关键词检索。')
+    }
+  }
+  return [...locked, ...selected]
+}
+
+export function buildEnsembleSource({
+  world,
+  scene,
+  members = [],
+  messages = [],
+  data = {},
+  publicMemories = [],
+  relations = [],
+  availableCast = [],
+  maxSpeakers = 2,
+  context = '',
+}) {
+  const presentIds = members.map(m => m.id).filter(Boolean)
+  const nickname = data.nickname || '玩家'
+  const blocks = []
+
+  if (world) {
+    const wBits = [
+      world.name && `世界：${world.name}`,
+      world.premise && `背景：${world.premise}`,
+      world.rules && `世界规则：${world.rules}`,
+    ].filter(Boolean)
+    if (wBits.length) blocks.push(wBits.join('\n'))
+    if (world.clock?.label) blocks.push(`当前世界时间：${world.clock.label}`)
+    const pp = world.playerProfile
+    if (pp && typeof pp === 'object') {
+      const pText = [pp.identity, pp.appearance, pp.background, pp.abilities].filter(Boolean).join('；')
+      if (pText) blocks.push(`玩家「${nickname}」公开资料：${pText}`)
+    }
+  }
+
+  if (scene) {
+    const sLine = [scene.title, scene.location && scene.location !== scene.title ? scene.location : '', scene.description].filter(Boolean).join(' · ')
+    if (sLine) blocks.push(`当前场景：${sLine}`)
+    if (scene.settings?.extraPrompt) blocks.push(`当前场景补充要求：${scene.settings.extraPrompt}`)
+    const summaryOk = Boolean(scene.summary) && presentIds.every(id => isAudienceAllowed(scene.summaryKnowers, id))
+    if (summaryOk) blocks.push(`前情提要：${scene.summary}`)
+  } else if (context) {
+    blocks.push(context)
+  }
+
+  if (world?.directorNotes) blocks.push(`长期演出指引：${world.directorNotes}`)
+  if (scene?.tempDirection) blocks.push(`本场临时指引：${scene.tempDirection}`)
+
+  if (publicMemories.length) {
+    const byScope = { world_fact: [], event: [], promise: [], user_pref: [], character_belief: [] }
+    for (const m of publicMemories) {
+      if (m.scope === 'secret') continue
+      if (!presentIds.every(id => isAudienceAllowed(m.knowers, id))) continue
+      const key = Object.hasOwn(byScope, m.scope) ? m.scope : 'event'
+      byScope[key].push(m.content)
+    }
+    if (byScope.world_fact.length) blocks.push(`世界常识：${byScope.world_fact.slice(0, 12).join('；')}`)
+    if (byScope.event.length) blocks.push(`全员共知经历：${byScope.event.slice(0, 12).join('；')}`)
+    if (byScope.promise.length) blocks.push(`待办与约定：${byScope.promise.slice(0, 8).join('；')}`)
+    if (byScope.user_pref.length) blocks.push(`玩家公开习惯偏好：${byScope.user_pref.slice(0, 8).join('；')}`)
+  }
+
+  if (relations.length) {
+    const relLines = relations.slice(0, 12).map(r => {
+      const pair = r.pair || `${r.fromName || r.fromId} → ${r.toName || r.toId}`
+      const att = r.attitude || r.state || ''
+      const label = r.label ? `[${r.label}] ` : ''
+      return `${pair}：${label}${att}${Number.isFinite(r.affinity) ? `（好感 ${r.affinity}/100）` : ''}`
+    })
+    if (relLines.length) blocks.push(`人物关系：${relLines.join('；')}`)
+  }
+
+  const castLines = members.map(m => {
+    const cfg = m.config || {}
+    const extras = [
+      m.activity && `眼下正在：${m.activity}`,
+      cfg.replyLength === 'short' && '回复偏简短',
+      cfg.replyLength === 'long' && '可展开细节',
+      cfg.actionFreq === 'none' && '不写动作',
+      cfg.allowThoughts === false && '不写心声',
+      cfg.customPrompt && `扮演要求：${cfg.customPrompt}`,
+      Array.isArray(m.voiceSamples) && m.voiceSamples.length && `口癖参考：${m.voiceSamples.slice(0, 3).join('；')}`,
+    ].filter(Boolean).join('；')
+    return `- ${m.name}（${m.subtitle || '角色'}）：${(m.persona || '').slice(0, 320)}${extras ? `｜${extras}` : ''}`
+  })
+  blocks.push(`在场人物（除玩家「${nickname}」外）：\n${castLines.join('\n')}`)
+
+  const sc = scene?.settings || {}
+  const stateHints = []
+  if (sc.autoAdvance) stateHints.push('"timeDeltaMin":数字（仅明显时间流逝时）')
+  if (sc.allowEntryLeave && !sc.soloMode) {
+    stateHints.push(`"enter":["角色名"],"leave":["角色名"]${availableCast.length ? `（可进场：${availableCast.slice(0, 10).join('、')}）` : ''}`)
+  }
+  if (sc.allowNpcSpawn && !sc.soloMode) stateHints.push('"spawnNpc":{"name":"名字","subtitle":"身份","persona":"简短性格"}')
+  if (stateHints.length) {
+    blocks.push(`如确有剧情推进变化，可在 JSON 的 stateDelta 字段填写 {${stateHints.join(', ')}}；普通对话填 null。`)
+  }
+
+  // Strictly include ONLY messages witnessed by EVERY present character, thoughts stripped!
+  const visiblePublicMsgs = filterMessagesVisibleToAll(messages, presentIds)
+  const transcript = formatDialogueTranscript(visiblePublicMsgs, { nickname, fallbackName: members[0]?.name || '角色' })
+  blocks.push(`【近期公开对话（已过滤未在场私聊与私人心声）】\n${transcript || '（暂无公开对话）'}`)
+  blocks.push(`请只选最自然的 1 至 ${Math.max(1, Math.min(4, maxSpeakers))} 位在场人物发言，保持风格鲜明且彼此不同，严格遵守上述世界规则与演出指引。`)
+  return blocks.join('\n\n')
+}
+
+export async function ensembleReply(membersOrOpts, messages, context, data, signal, maxSpeakers = 2) {
+  const isOpts = membersOrOpts && !Array.isArray(membersOrOpts)
+  const opts = isOpts
+    ? membersOrOpts
+    : { members: membersOrOpts, messages, context, data, maxSpeakers }
+  const activeSignal = isOpts ? messages : signal
+  const members = opts.members || []
+  const source = buildEnsembleSource(opts)
+  const result = parse(await task(opts.data?.provider, 'ensemble', source, activeSignal))
   const turns = Array.isArray(result.turns) ? result.turns : []
   const resolved = []
-  for (const t of turns.slice(0, Math.max(1, Math.min(4, maxSpeakers)))) {
+  for (const t of turns.slice(0, Math.max(1, Math.min(4, opts.maxSpeakers || 2)))) {
     const speaker = members.find(m => m.name === t?.speaker)
     const content = short(t?.content, 4000)
     if (speaker && content) resolved.push({ character: speaker, content })
   }
   if (!resolved.length) throw Error('同屏生成未能解析角色发言，已建议改用分角色模式。')
+  if (result.stateDelta && typeof result.stateDelta === 'object') {
+    Object.defineProperty(resolved, 'stateDelta', { value: result.stateDelta, enumerable: false })
+  }
   return resolved
 }
 
@@ -205,9 +415,39 @@ export async function compressWorld(world, scene, range, messages, data, signal)
     const base = c.name.split(/[（(]/)[0].trim()
     if (base && !idByName.has(base)) idByName.set(base, c.id)
   }
-  const resolveCharId = ref => idByName.get(String(ref || '').trim()) || ''
+  const resolveCharId = ref => {
+    const key = String(ref || '').trim()
+    if (/^(?:玩家|我|用户|player|user)$/i.test(key)) return 'player'
+    return idByName.get(key) || ''
+  }
 
-  const segments = splitVisibilitySegments(messages, from, to)
+  const isLockedRelationPair = (idA, idB) => {
+    if (!idA || !idB) return false
+    return (world.relations || []).some(r =>
+      r.locked && ((r.fromId === idA && r.toId === idB) || (r.fromId === idB && r.toId === idA)),
+    )
+  }
+
+  // Split visibility segments, and also chunk any unusually large segment (>30k chars)
+  // so long multi-turn compressions never truncate context silently.
+  const rawSegments = splitVisibilitySegments(messages, from, to)
+  const segments = []
+  for (const seg of rawSegments) {
+    let chunk = []
+    let chars = 0
+    for (let idx = 0; idx < seg.items.length; idx++) {
+      const m = seg.items[idx]
+      const len = (m?.content?.length || 0) + 60
+      if (chunk.length && chars + len > 30000) {
+        segments.push({ key: seg.key, vis: seg.vis, end: seg.start + idx, items: chunk })
+        chunk = []
+        chars = 0
+      }
+      chunk.push(m)
+      chars += len
+    }
+    if (chunk.length) segments.push({ key: seg.key, vis: seg.vis, end: seg.end, items: chunk })
+  }
   const ops = []
   let runningSummary = scene.summary || ''
   let runningSummaryKnowers = scene.summary && Array.isArray(scene.summaryKnowers)
@@ -321,16 +561,22 @@ export async function compressWorld(world, scene, range, messages, data, signal)
       if (!pair || !state) continue
       const parts = pair.split(/[与和、\-→]+/).map(s => s.trim()).filter(Boolean)
       if (parts.length < 2) continue
-      const partyIds = parts.map(resolveCharId).filter(Boolean)
-      if (!segIsAll && partyIds.some(id => !segSet.has(id))) continue
+      const fromResolved = resolveCharId(parts[0])
+      const toResolved = resolveCharId(parts[1])
+      if (isLockedRelationPair(fromResolved, toResolved)) continue
+      const nonPlayerIds = [fromResolved, toResolved].filter(id => id && id !== 'player')
+      if (!segIsAll && nonPlayerIds.some(id => !segSet.has(id))) continue
       ops.push({
         op: 'upsert_relation',
+        source: 'compressed',
         summary: `更新关系：${pair}`,
         data: {
           from: parts[0],
           to: parts[1],
           attitude: state,
           affinity: Math.round(Math.min(100, Math.max(0, Number(item.affinity ?? 50) || 50))),
+          source: 'compressed',
+          respectLock: true,
         },
       })
     }
@@ -343,8 +589,11 @@ export async function compressWorld(world, scene, range, messages, data, signal)
   })
   return ops
 }
-export function narrate(c,messages,context,data,signal,update) {
-  return task(data.provider,'narration',`${context}\n${lines(messages.slice(-10),c.name).slice(-12000)}`,signal,update)
+export function narrate(c,messages,context,data,signal,update,presentIds=null) {
+  const visible = Array.isArray(presentIds) && presentIds.length
+    ? filterMessagesVisibleToAll(messages, presentIds)
+    : messages
+  return task(data.provider,'narration',`${context}\n${lines(visible.slice(-16),c.name).slice(-14000)}`,signal,update)
 }
 
 export function changeOfScene(messages) {

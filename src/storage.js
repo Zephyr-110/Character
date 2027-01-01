@@ -253,12 +253,71 @@ export function historyFor(messages, memory, group, through=0) {
   }))
 }
 
+/**
+ * Turn-based history selector for Unified Worlds (eliminates context gaps):
+ * - When `autoMemory` is enabled, carries ALL unarchived messages from `through`
+ *   onward so the window grows naturally from retainTurns (16) up to threshold (24)
+ *   before compressing the oldest turns.
+ * - When `autoMemory` is disabled, retains the latest `retainTurns` complete
+ *   dialogue turns (plus any in-flight user message) without dropping mid-turn messages.
+ */
+export function historyForTurns(messages, {
+  retainTurns = 16,
+  through = 0,
+  autoMemory = false,
+  keepOpening = true,
+  maxMessages = 240,
+} = {}) {
+  if (!Array.isArray(messages) || !messages.length) return []
+  const baseStart = Math.max(0, Math.min(through, messages.length - 1))
+  let start = baseStart
+
+  // Collect turn boundaries from baseStart onward
+  const turnStarts = []
+  for (let i = baseStart; i < messages.length; i++) {
+    if (messages[i]?.role === 'user') turnStarts.push(i)
+  }
+
+  if (!autoMemory && turnStarts.length > retainTurns) {
+    const lastIsPendingUser = messages.at(-1)?.role === 'user'
+    const keepCount = lastIsPendingUser ? retainTurns + 1 : retainTurns
+    if (turnStarts.length > keepCount) {
+      start = turnStarts[turnStarts.length - keepCount]
+    }
+  }
+
+  const opening = keepOpening && start > 0 && messages[0]?.opening ? messages[0] : null
+  const cap = Math.max(1, maxMessages - (opening ? 1 : 0))
+  if (messages.length - start > cap) {
+    const minIndex = messages.length - cap
+    // Prefer trimming on a whole turn boundary when possible
+    const boundary = turnStarts.find(idx => idx >= minIndex)
+    start = boundary !== undefined ? boundary : minIndex
+  }
+
+  const recent = messages.slice(start)
+  if (opening) recent.unshift(opening)
+  return recent.map(({ role, content, speaker, author, visibleTo }) => ({
+    role,
+    content,
+    ...(speaker ? { speaker } : {}),
+    ...(author ? { author } : {}),
+    ...(Array.isArray(visibleTo) ? { visibleTo } : {}),
+  }))
+}
+
 export async function requestChat({
   character, nickname, provider, messages, memory, group, context, summaryKnowers, through,
+  autoMemory, turnBased,
   world, playerProfile, clock, scene, characterConfig, sceneConfig,
   worldMemories, memoriesRanked, relations, direction, tempDirection, turnTarget, availableCast,
 }, signal, update) {
   const { id, name, persona, voiceSamples, activity } = character
+  const isMulti = Boolean(group || scene?.multi)
+  const useTurns = Boolean(turnBased || world)
+  const selectedMessages = useTurns
+    ? historyForTurns(messages, { retainTurns: memory || 16, through: through || 0, autoMemory: Boolean(autoMemory), keepOpening: !isMulti })
+    : historyFor(messages, memory, isMulti, through)
   return streamText({
     character: { id, name, persona, ...(voiceSamples ? { voiceSamples } : {}), ...(activity ? { activity } : {}) },
     nickname,
@@ -266,7 +325,7 @@ export async function requestChat({
     group,
     context,
     ...(summaryKnowers !== undefined ? { summaryKnowers } : {}),
-    messages: historyFor(messages, memory, Boolean(group || scene?.multi), through),
+    messages: selectedMessages,
     ...(world ? { world } : {}),
     ...(playerProfile ? { playerProfile } : {}),
     ...(clock ? { clock } : {}),
@@ -297,24 +356,25 @@ export async function streamText(payload,signal,update=()=>{}) {
   })
   if (!res.ok) throw Error((await res.json()).error || '连接失败，请重试。')
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
-  let buffer = '', text = ''
+  let buffer = '', text = '', finished = false
   while (true) {
     const { value, done } = await reader.read()
     if (done) break
     const lines = (buffer + value).split('\n')
     buffer = lines.pop()
     for (const line of lines) {
+      if (!line.trim()) continue
       const item = JSON.parse(line)
       if (item.error) throw Error(item.error)
       if (item.done) {
-        // Drain final EOF so Chromium doesn't log spurious net::ERR_ABORTED.
-        await reader.read().catch(() => {})
-        return text
+        finished = true
+        continue
       }
       text += item.text
       update(text)
     }
   }
+  if (finished) return text
   throw Error('连接已中断，点击重试。')
 }
 

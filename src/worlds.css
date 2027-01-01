@@ -284,6 +284,23 @@
 .legacy-banner-actions { display:flex; align-items:center; gap:8px; flex:none }
 .legacy-banner-actions button { height:34px; padding:0 12px; font-size:13px }
 
+/* Pending-save recovery card & retry actions */
+.pending-save-box {
+  margin:14px 0; padding:14px 16px; border-radius:16px; display:flex; flex-direction:column; gap:10px;
+  background:rgba(251,191,36,.08); border:1px solid rgba(251,191,36,.34); color:#fef3c7;
+}
+.pending-save-head { display:flex; flex-direction:column; gap:3px }
+.pending-save-head strong { font-size:14px; color:#fde68a }
+.pending-save-head span { font-size:12px; color:#f3d28f }
+.pending-save-preview {
+  padding:10px 12px; border-radius:12px; background:rgba(16,18,24,.65); border:1px solid rgba(255,255,255,.08);
+  display:flex; flex-direction:column; gap:6px; max-height:220px; overflow:auto;
+}
+.pending-save-preview p { margin:0; font-size:13px; line-height:1.55; color:#e6eaf5; white-space:pre-wrap }
+.pending-save-actions { display:flex; flex-wrap:wrap; gap:8px }
+.pending-save-actions button { height:36px; padding:0 14px; font-size:13px; gap:6px }
+.error-box-actions { display:flex; align-items:center; gap:6px; flex:none }
+
 @media(max-width:1080px) {
   .bio.god-mode { width:min(360px,92vw) }
   .bio.show { display:flex !important; flex-direction:column }

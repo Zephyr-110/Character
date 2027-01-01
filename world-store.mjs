@@ -211,6 +211,7 @@ export function openWorldStore(directory, options = {}) {
       world_time_json TEXT NOT NULL DEFAULT '{}',
       versions_json TEXT NOT NULL DEFAULT '[]',
       state_delta_json TEXT NOT NULL DEFAULT '',
+      meta_json TEXT NOT NULL DEFAULT '{}',
       interrupted INTEGER NOT NULL DEFAULT 0,
       opening INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -260,10 +261,14 @@ export function openWorldStore(directory, options = {}) {
     CREATE INDEX IF NOT EXISTS idx_art_scene ON art_assets(user_id, scene_id);
   `)
 
-  // Safe schema migration for existing SQLite databases created before summary_knowers_json
+  // Safe schema migrations for existing SQLite databases
   const sceneCols = db.prepare('PRAGMA table_info(scenes)').all()
   if (!sceneCols.some(col => col.name === 'summary_knowers_json')) {
     db.exec(`ALTER TABLE scenes ADD COLUMN summary_knowers_json TEXT NOT NULL DEFAULT '["*"]'`)
+  }
+  const msgCols = db.prepare('PRAGMA table_info(messages)').all()
+  if (!msgCols.some(col => col.name === 'meta_json')) {
+    db.exec(`ALTER TABLE messages ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'`)
   }
 
   function quotasFor(user) {
@@ -378,6 +383,9 @@ export function openWorldStore(directory, options = {}) {
         throw new ChatError('个人设置已在另一台设备更新，请同步后再试。', 409)
       }
       const cur = formatPrefs(row)
+      const nickname = patch.nickname !== undefined ? cleanStr(patch.nickname, 24) || cur.nickname : cur.nickname
+      const provider = patch.provider !== undefined ? cleanStr(patch.provider, 64) : cur.provider
+      const memory = patch.memory !== undefined ? Math.max(4, Math.min(60, Math.floor(Number(patch.memory) || 16))) : cur.memory
       const nextExtra = {
         memoryProvider: patch.memoryProvider !== undefined ? cleanStr(patch.memoryProvider, 64) : cur.memoryProvider,
         promptProvider: patch.promptProvider !== undefined ? cleanStr(patch.promptProvider, 64) : cur.promptProvider,
@@ -386,11 +394,8 @@ export function openWorldStore(directory, options = {}) {
         autoMemory: patch.autoMemory !== undefined ? Boolean(patch.autoMemory) : cur.autoMemory,
         autoArt: patch.autoArt !== undefined ? Boolean(patch.autoArt) : cur.autoArt,
         artStyle: patch.artStyle !== undefined ? cleanStr(patch.artStyle, 160) : cur.artStyle,
-        threshold: patch.threshold !== undefined ? Math.max(12, Math.min(200, Math.floor(Number(patch.threshold) || 24))) : cur.threshold,
+        threshold: patch.threshold !== undefined ? Math.max(memory + 2, Math.min(120, Math.floor(Number(patch.threshold) || 24))) : Math.max(memory + 2, cur.threshold),
       }
-      const nickname = patch.nickname !== undefined ? cleanStr(patch.nickname, 24) || cur.nickname : cur.nickname
-      const provider = patch.provider !== undefined ? cleanStr(patch.provider, 64) : cur.provider
-      const memory = patch.memory !== undefined ? Math.max(4, Math.min(40, Math.floor(Number(patch.memory) || 16))) : cur.memory
       const favorites = Array.isArray(patch.favorites) ? patch.favorites.map(v => cleanStr(v, 64)).filter(Boolean) : cur.favorites
       const reading = patch.reading && typeof patch.reading === 'object' ? patch.reading : cur.reading
       const huideng = patch.huideng !== undefined ? patch.huideng : cur.huideng
@@ -526,6 +531,11 @@ export function openWorldStore(directory, options = {}) {
     if (wt && Object.keys(wt).length) msg.worldTime = wt
     const versions = parseJson(r.versions_json, [])
     if (versions.length) msg.versions = versions
+    const meta = parseJson(r.meta_json, null)
+    if (meta && typeof meta === 'object') {
+      if (meta.target) msg.target = meta.target
+      if (meta.speechMode) msg.speechMode = meta.speechMode
+    }
     if (r.interrupted) msg.interrupted = true
     if (r.opening) msg.opening = true
     return msg
@@ -1002,9 +1012,19 @@ export function openWorldStore(directory, options = {}) {
           const fromId = resolveCharRef(worldId, user.userId, data.fromId || data.from)
           const toId = resolveCharRef(worldId, user.userId, data.toId || data.to)
           if (!fromId || !toId || fromId === toId) throw new ChatError('请指定有效的人物关系双方。')
+          const respectLock = Boolean(data.respectLock || ['compressed', 'auto'].includes(data.source || rawOp.source))
           const existing = data.id
             ? db.prepare('SELECT * FROM world_relations WHERE id = ? AND world_id = ? AND user_id = ?').get(data.id, worldId, user.userId)
             : db.prepare('SELECT * FROM world_relations WHERE world_id = ? AND user_id = ? AND from_id = ? AND to_id = ?').get(worldId, user.userId, fromId, toId)
+          if (respectLock) {
+            const lockedMatch = (existing && existing.locked)
+              ? existing
+              : db.prepare('SELECT id FROM world_relations WHERE world_id = ? AND user_id = ? AND locked = 1 AND ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)) LIMIT 1')
+                  .get(worldId, user.userId, fromId, toId, toId, fromId)
+            if (lockedMatch) {
+              continue
+            }
+          }
           const rid = existing?.id || cleanStr(data.id, 64) || randomUUID()
           db.prepare(`
             INSERT INTO world_relations (id, world_id, user_id, from_id, to_id, label, attitude, affinity, notes, locked, updated_at)
@@ -1101,6 +1121,20 @@ export function openWorldStore(directory, options = {}) {
                 ? ['*']
                 : [...new Set(data.summaryKnowers.map(k => resolveCharRef(worldId, user.userId, k)).filter(id => id && id !== 'player'))])
             : parseJson(cur.summary_knowers_json, ['*'])
+          const nextThrough = data.summaryThrough !== undefined
+            ? Math.max(0, Math.floor(Number(data.summaryThrough) || 0))
+            : cur.summary_through
+          if (data.summaryThrough !== undefined && cur.last_undoable_turn_id) {
+            const firstUndoSeq = db.prepare("SELECT MIN(seq) AS s FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' AND turn_id = ?")
+              .get(worldId, sid, user.userId, cur.last_undoable_turn_id)?.s
+            if (firstUndoSeq) {
+              const safeCount = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' AND seq < ?")
+                .get(worldId, sid, user.userId, firstUndoSeq)?.n || 0
+              if (nextThrough > safeCount) {
+                throw new ChatError('最新一轮对话仍可撤回，不能纳入记忆压缩，请先跳过最新一轮。', 400)
+              }
+            }
+          }
           db.prepare(`
             UPDATE scenes
             SET title = ?, location = ?, description = ?, present_ids_json = ?, settings_json = ?, wallpaper_id = ?, summary = ?, summary_through = ?, summary_knowers_json = ?, temp_direction = ?, revision = revision + 1, updated_at = ?
@@ -1113,7 +1147,7 @@ export function openWorldStore(directory, options = {}) {
             JSON.stringify(nextSettings),
             data.wallpaperId !== undefined ? cleanStr(data.wallpaperId, 64) : cur.wallpaper_id,
             data.summary !== undefined ? cleanStr(data.summary, 1600) : cur.summary,
-            data.summaryThrough !== undefined ? Math.max(0, Math.floor(Number(data.summaryThrough) || 0)) : cur.summary_through,
+            nextThrough,
             JSON.stringify(nextSummaryKnowers),
             data.tempDirection !== undefined ? cleanStr(data.tempDirection, 400) : cur.temp_direction,
             ts, sid, worldId, user.userId,
@@ -1247,20 +1281,48 @@ export function openWorldStore(directory, options = {}) {
     }
   }
 
-  function commitTurn(user, worldId, sceneId, { turnId, userMessage, assistantMessages = [], stateDelta = null, expectedRevision } = {}) {
+  function commitTurn(user, worldId, sceneId, { turnId, appendToTurnId, attemptId, userMessage, assistantMessages = [], stateDelta = null, expectedRevision } = {}) {
     const approxBytes = (userMessage?.content?.length || 0) + assistantMessages.reduce((s, m) => s + (m.content?.length || 0), 0)
     assertTextQuota(user, approxBytes)
 
     return tx(() => {
       const w = requireWorldRow(user, worldId)
-      if (expectedRevision !== undefined && expectedRevision !== null && Number(expectedRevision) !== w.revision) {
-        throw new ChatError('对话已在另一台设备更新，请同步后再发送。', 409)
-      }
       const sc = db.prepare('SELECT * FROM scenes WHERE id = ? AND world_id = ? AND user_id = ?').get(sceneId, worldId, user.userId)
       if (!sc) throw new ChatError('未找到目标场景。', 404)
 
+      const requestedTurnId = cleanStr(turnId, 64)
+      const continueTurnId = cleanStr(appendToTurnId, 64)
+      const reqAttemptId = cleanStr(attemptId, 64)
+
+      // Idempotency guard: if this exact turnId (or retry attemptId) was ALREADY committed
+      // before a lost network response, return the committed world without duplicate writes!
+      if (requestedTurnId && !continueTurnId) {
+        const already = db.prepare("SELECT id FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' AND turn_id = ? LIMIT 1")
+          .get(worldId, sceneId, user.userId, requestedTurnId)
+        if (already) {
+          return { turnId: requestedTurnId, world: getWorld(user, worldId), deduplicated: true }
+        }
+      }
+      if (reqAttemptId) {
+        const alreadyAttempt = db.prepare("SELECT turn_id FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' AND meta_json LIKE ? LIMIT 1")
+          .get(worldId, sceneId, user.userId, `%"attemptId":"${reqAttemptId}"%`)
+        if (alreadyAttempt) {
+          return { turnId: alreadyAttempt.turn_id, world: getWorld(user, worldId), deduplicated: true }
+        }
+      }
+
+      if (expectedRevision !== undefined && expectedRevision !== null && Number(expectedRevision) !== w.revision) {
+        throw new ChatError('对话已在另一台设备更新，请同步后再发送。', 409)
+      }
+
       const ts = now()
-      const tid = cleanStr(turnId, 64) || randomUUID()
+      let tid = requestedTurnId || randomUUID()
+      if (continueTurnId) {
+        const existingTurn = db.prepare("SELECT turn_id FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' AND turn_id = ? LIMIT 1")
+          .get(worldId, sceneId, user.userId, continueTurnId)
+        if (existingTurn) tid = continueTurnId
+      }
+
       const present = parseJson(sc.present_ids_json, [])
       const clock = normalizeClock(parseJson(w.clock_json, defaultClock()))
       let seq = (db.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE world_id = ? AND scene_id = ? AND channel = 'main'").get(worldId, sceneId)?.m || 0) + 1
@@ -1268,12 +1330,16 @@ export function openWorldStore(directory, options = {}) {
       let userMsgId = ''
       if (userMessage && cleanStr(userMessage.content, 3000)) {
         const vis = Array.isArray(userMessage.visibleTo) && userMessage.visibleTo.length ? userMessage.visibleTo : present
+        const userMeta = {}
+        if (cleanStr(userMessage.target, 64)) userMeta.target = cleanStr(userMessage.target, 64)
+        if (cleanStr(userMessage.speechMode, 24)) userMeta.speechMode = cleanStr(userMessage.speechMode, 24)
+        if (reqAttemptId) userMeta.attemptId = reqAttemptId
         userMsgId = randomUUID()
         db.prepare(`
           INSERT INTO messages
-            (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, interrupted, opening, created_at)
-          VALUES (?, ?, ?, ?, 'main', ?, ?, 'user', '', '', ?, ?, ?, '[]', '', 0, 0, ?)
-        `).run(userMsgId, worldId, sceneId, user.userId, seq++, tid, cleanStr(userMessage.content, 3000), JSON.stringify(vis), JSON.stringify(clock), ts)
+            (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, meta_json, interrupted, opening, created_at)
+          VALUES (?, ?, ?, ?, 'main', ?, ?, 'user', '', '', ?, ?, ?, '[]', '', ?, 0, 0, ?)
+        `).run(userMsgId, worldId, sceneId, user.userId, seq++, tid, cleanStr(userMessage.content, 3000), JSON.stringify(vis), JSON.stringify(clock), JSON.stringify(userMeta), ts)
       }
 
       const undoSnapshot = applyTurnStateDelta(worldId, user.userId, sceneId, stateDelta, ts)
@@ -1285,14 +1351,15 @@ export function openWorldStore(directory, options = {}) {
         const content = cleanStr(m.content, 10000)
         const vis = Array.isArray(m.visibleTo) && m.visibleTo.length ? m.visibleTo : afterPresent
         const deltaJson = i === nonEmptyReplies.length - 1 && undoSnapshot ? JSON.stringify(undoSnapshot) : ''
+        const meta = reqAttemptId && i === nonEmptyReplies.length - 1 ? JSON.stringify({ attemptId: reqAttemptId }) : '{}'
         db.prepare(`
           INSERT INTO messages
-            (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, interrupted, opening, created_at)
-          VALUES (?, ?, ?, ?, 'main', ?, ?, 'assistant', ?, ?, ?, ?, ?, '[]', ?, ?, 0, ?)
+            (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, meta_json, interrupted, opening, created_at)
+          VALUES (?, ?, ?, ?, 'main', ?, ?, 'assistant', ?, ?, ?, ?, ?, '[]', ?, ?, ?, 0, ?)
         `).run(
           randomUUID(), worldId, sceneId, user.userId, seq++, tid,
           cleanStr(m.author, 64), cleanStr(m.speaker, 40), content,
-          JSON.stringify(vis), JSON.stringify(afterClock), deltaJson,
+          JSON.stringify(vis), JSON.stringify(afterClock), deltaJson, meta,
           m.interrupted ? 1 : 0, ts + i,
         )
       })

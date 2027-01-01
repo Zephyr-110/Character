@@ -863,7 +863,9 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
     }
   })
   const pref = (field,value) => setPrefs(p=>({...p,[field]:value}))
-  const thresholds = [...new Set([12,24,48,prefs.threshold].map(n=>Math.max(n,memory+4)))].sort((a,b)=>a-b)
+  const effectiveThreshold = Math.max(prefs.threshold || 24, memory + 2)
+  const memoryOptions = [...new Set([8, 12, 16, 24, 32, memory])].sort((a,b)=>a-b)
+  const thresholds = [...new Set([memory + 4, memory + 8, memory + 16, 24, 36, 48, effectiveThreshold].filter(n => n >= memory + 2 && n <= 120))].sort((a,b)=>a-b)
   const selector = (field,label,purpose,empty) => <label>{label}<select value={prefs[field]} onChange={e=>pref(field,e.target.value)}>
     <option value="">{empty}</option>{models.filter(m=>m.purpose===purpose).map(m=><option value={m.id} key={m.id}>{m.name} · {m.model}</option>)}
   </select></label>
@@ -966,16 +968,35 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
       {!provider && <p className="tip">{models.some(m=>m.purpose==='text') ? '点选上方的文本模型，然后保存设置。' : '先添加一个你自己的文本模型，即可和角色聊天。填写配置不会产生调用。'}</p>}
     </div>
     <details className="pref-section">
-      <summary><span>记忆与上下文</span><small>保留 {memory} 条{prefs.autoMemory && ' · 自动压缩'}{prefs.vectorProvider && ' · 向量检索'}</small><ChevronDown size={16}/></summary>
+      <summary><span>记忆与上下文</span><small>保留 {memory} 轮{prefs.autoMemory && ` · ${effectiveThreshold} 轮压缩`}{prefs.vectorProvider && ' · 向量检索'}</small><ChevronDown size={16}/></summary>
     {selector('memoryProvider','记忆摘要模型','text','跟随聊天模型')}
     {selector('vectorProvider','向量检索模型','vector','关闭 · 使用本地关键词检索')}
-    <label>保留的最近原文<select value={memory} onChange={e => setMemory(Number(e.target.value))}>
-      {[8, 16, 30].map(n => <option key={n} value={n}>{n} 条消息</option>)}
-    </select></label>
-    <label className="toggle"><input type="checkbox" checked={prefs.autoMemory} onChange={e=>pref('autoMemory',e.target.checked)}/>自动压缩较早消息，保留全部原文</label>
-    {prefs.autoMemory && <label>未归档消息达到<select value={Math.max(prefs.threshold,memory+4)} onChange={e=>pref('threshold',Number(e.target.value))}>
-      {thresholds.map(n=><option key={n} value={n}>{n} 条（保留最近 {memory} 条）</option>)}
-    </select></label>}
+    <div className="form-row">
+      <label>保留最近原文（轮数）<input type="number" min={4} max={60} value={memory} onChange={e => {
+        const n = Math.max(4, Math.min(60, Math.floor(Number(e.target.value) || 16)))
+        setMemory(n)
+        if (prefs.threshold < n + 2) pref('threshold', Math.min(120, n + 8))
+      }}/></label>
+      <label>快捷选择<select value={memoryOptions.includes(memory) ? memory : ''} onChange={e => {
+        const n = Number(e.target.value)
+        if (!n) return
+        setMemory(n)
+        if (prefs.threshold < n + 2) pref('threshold', Math.min(120, n + 8))
+      }}>
+        {memoryOptions.map(n => <option key={n} value={n}>{n} 轮对话</option>)}
+      </select></label>
+    </div>
+    <label className="toggle"><input type="checkbox" checked={prefs.autoMemory} onChange={e=>pref('autoMemory',e.target.checked)}/>自动压缩较早轮次（在未达阈值前自然携带全部未归档原文，无记忆空窗）</label>
+    {prefs.autoMemory && <div className="form-row">
+      <label>触发压缩阈值（未归档轮数）<input type="number" min={memory + 2} max={120} value={effectiveThreshold} onChange={e => {
+        const n = Math.max(memory + 2, Math.min(120, Math.floor(Number(e.target.value) || 24)))
+        pref('threshold', n)
+      }}/></label>
+      <label>快捷周期<select value={thresholds.includes(effectiveThreshold) ? effectiveThreshold : ''} onChange={e => { if (e.target.value) pref('threshold', Number(e.target.value)) }}>
+        {thresholds.map(n => <option key={n} value={n}>满 {n} 轮压缩最早 {n - memory} 轮</option>)}
+      </select></label>
+    </div>}
+    <p className="tip">用户发 1 次消息及其触发的全部角色回复、旁白与多气泡计为 1 轮。默认满 24 轮时压缩最早 8 轮、保留最近 16 轮原文。</p>
     </details>
     <details className="pref-section">
       <summary><span>场景绘图</span><small>{!prefs.imageProvider ? '未选择接口' : prefs.autoArt ? '自动绘图已开启' : '手动绘图'}</small><ChevronDown size={16}/></summary>

@@ -43,7 +43,7 @@ async function chat(req, res, path, connections, user) {
   const image = path === '/api/image'
   const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(image ? 300000 : 90000)])
   try {
-    const input = await body(req, image ? 12*1024*1024 : 1024*1024)
+    const input = await body(req, image ? 12*1024*1024 : 2*1024*1024)
     const provider = connections.all().find(p => p.id === input.provider)
     if (provider && user.role !== 'owner' && provider.kind === 'relay') {
       await assertPublicRelay(provider.base)

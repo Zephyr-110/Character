@@ -32,7 +32,8 @@ test('each role has a system prompt, without serializing images or credentials',
 
 test('clients cannot add system messages or send unbounded histories', () => {
   for (const messages of [[], [{role:'system',content:'x'}, ...input.messages],
-    [{role:'user',content:'a'.repeat(3001)}], Array(33).fill(input.messages[0])]) {
+    [{role:'user',content:'a'.repeat(3001)}], Array(241).fill(input.messages[0]),
+    Array(80).fill({ role: 'user', content: '字'.repeat(2900) })]) {
     assert.throws(() => prepare({ ...input, messages }, provider))
   }
 })

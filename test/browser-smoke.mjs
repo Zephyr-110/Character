@@ -161,7 +161,7 @@ const hasBuild = existsSync(join(distDir, 'index.html')) && existsSync(join(dist
 
 test('browser smoke: owner login, invite registration, semantic format rendering, and long-chat windowing', {
   skip: !browserPath ? 'No local Chromium/Edge binary found' : !hasBuild ? 'dist/ not built yet' : false,
-  timeout: 45000,
+  timeout: 60000,
 }, async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'echo-smoke-'))
   t.after(() => rm(dataDir, { recursive: true, force: true }).catch(() => {}))
@@ -453,11 +453,18 @@ test('browser smoke: owner login, invite registration, semantic format rendering
   // 9. E2E regression: Discover preview -> first message delivered intact, <<<ECHO_STATE>>> applied,
   //    409 conflict preserves draft without force-overwriting, and ensemble group replies persist!
   const mockRequests = []
+  let failNextLlm = 0
   const mockLlm = createServer((req, res) => {
     const chunks = []
     req.on('data', c => chunks.push(c)).on('end', () => {
       const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
       mockRequests.push(payload)
+      if (failNextLlm > 0) {
+        failNextLlm--
+        res.writeHead(502, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'simulated upstream failure' } }))
+        return
+      }
       const sys = payload.messages?.[0]?.content || ''
       let content = '喵，收到了！\n<<<ECHO_STATE>>>\n{"timeDeltaMin":45}'
       if (sys.includes('现场记录员')) {
@@ -467,6 +474,8 @@ test('browser smoke: owner login, invite registration, semantic format rendering
             { speaker: '妈妈', content: '今天炖了排骨汤。' },
           ],
         })
+      } else if (sys.includes('你就是「姐姐」')) {
+        content = '行，我帮你把书拿下来。'
       }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ choices: [{ message: { content } }] }))
@@ -561,16 +570,20 @@ test('browser smoke: owner login, invite registration, semantic format rendering
   const restoredComposerVal = await browser.evaluate(`document.querySelector('.composer textarea').value`)
   assert.equal(restoredComposerVal, '冲突测试消息', 'unsent message must be restored into composer on 409 conflict')
 
-  // Verify ensemble (同屏) multi-character turn persists BOTH replies without losing them
+  // Verify ensemble (同屏) carries full world rules, directorNotes, tempDirection & public memories and persists replies
   const ensembleWorld = await browser.evaluate(`(async () => {
     const res = await fetch('/api/worlds', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: '客厅同屏测试',
+        rules: '家庭日常严禁科幻设定',
         characters: [
           { name: '姐姐', persona: '嘴硬心软的大姐' },
           { name: '妈妈', persona: '温和的妈妈' },
+        ],
+        memories: [
+          { scope: 'world_fact', content: '家里的老挂钟总是快五分钟', knowers: ['*'] },
         ],
         scenes: [{
           title: '客厅',
@@ -581,6 +594,16 @@ test('browser smoke: owner login, invite registration, semantic format rendering
       }),
     })
     const w = await res.json()
+    await fetch('/api/worlds/' + w.id + '/ops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ops: [
+          { op: 'set_long_direction', data: { text: '全员保持松弛斗嘴的家庭氛围' } },
+          { op: 'set_temp_direction', data: { sceneId: w.activeSceneId, text: '今晚讨论排骨汤和周末聚餐' } },
+        ],
+      }),
+    })
     location.hash = 'world/' + w.id
     return w
   })()`)
@@ -593,11 +616,161 @@ test('browser smoke: owner login, invite registration, semantic format rendering
     document.querySelector('.composer .send').click()
   })()`)
   await browser.waitFor('document.querySelectorAll(".message").length === 3 && !document.querySelector(".room[aria-busy=true]")')
+  const ensemblePromptText = JSON.stringify(mockRequests.at(-1))
+  assert.ok(ensemblePromptText.includes('家庭日常严禁科幻设定'), 'Ensemble prompt must carry world rules')
+  assert.ok(ensemblePromptText.includes('全员保持松弛斗嘴的家庭氛围'), 'Ensemble prompt must carry long-term direction')
+  assert.ok(ensemblePromptText.includes('今晚讨论排骨汤和周末聚餐'), 'Ensemble prompt must carry scene tempDirection')
+  assert.ok(ensemblePromptText.includes('家里的老挂钟总是快五分钟'), 'Ensemble prompt must carry public long-term memories')
+
   const ensembleAfter = await browser.evaluate(`fetch('/api/worlds/' + ${JSON.stringify(ensembleWorld.id)}).then(r => r.json())`)
   const ensembleMsgs = ensembleAfter.messagesByScene[ensembleAfter.activeSceneId]
   assert.equal(ensembleMsgs.length, 3, 'Ensemble replies must be persisted instead of dropped')
   assert.equal(ensembleMsgs[1].content, '饭快好了，先洗手。')
   assert.equal(ensembleMsgs[2].content, '今天炖了排骨汤。')
+
+  // 10. Issue 6 E2E: Network failure on SQLite commit shows pending-save box, leaves NO phantom messages,
+  //     re-saves cleanly with 0 extra LLM calls, and deduplicates lost-response-after-commit retries!
+  await browser.evaluate(`(() => {
+    window.__origFetch = window.fetch.bind(window)
+    window.__interceptTurn = 'fail-before'
+    window.fetch = async (url, init) => {
+      if (typeof url === 'string' && url.includes('/turn') && window.__interceptTurn === 'fail-before') {
+        window.__interceptTurn = 'none'
+        throw new TypeError('Simulated network outage before commit')
+      }
+      if (typeof url === 'string' && url.includes('/turn') && window.__interceptTurn === 'drop-after') {
+        window.__interceptTurn = 'none'
+        await window.__origFetch(url, init) // Server actually commits!
+        throw new TypeError('Simulated connection reset after server commit')
+      }
+      return window.__origFetch(url, init)
+    }
+  })()`)
+  await browser.evaluate(`(() => {
+    const ta = document.querySelector('.composer textarea')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(ta, '网络中断测试A')
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('.composer .send').click()
+  })()`)
+  await browser.waitFor('!!document.querySelector(".pending-save-box") && !document.querySelector(".room[aria-busy=true]")')
+
+  const phantomCheck = await browser.evaluate(`(async () => {
+    const uiCount = document.querySelectorAll('.message').length
+    const w = await window.__origFetch('/api/worlds/' + ${JSON.stringify(ensembleWorld.id)}).then(r => r.json())
+    const dbMsgs = w.messagesByScene[w.activeSceneId]
+    return { uiCount, dbCount: dbMsgs.length, hasPending: !!document.querySelector('.pending-save-box') }
+  })()`)
+  assert.equal(phantomCheck.uiCount, 3, 'Failed commit MUST NOT leave phantom messages in UI message list')
+  assert.equal(phantomCheck.dbCount, 3, 'Failed commit has not written to DB yet')
+  assert.equal(phantomCheck.hasPending, true)
+
+  const reqsBeforeResave = mockRequests.length
+  await browser.evaluate(`document.querySelector('.pending-save-box .primary').click()`)
+  await browser.waitFor('!document.querySelector(".pending-save-box") && document.querySelectorAll(".message").length === 6')
+  assert.equal(mockRequests.length, reqsBeforeResave, 'Re-saving pending reply MUST NOT re-invoke LLM')
+
+  // Lost-response after commit -> re-save must deduplicate cleanly without duplicating messages!
+  await browser.evaluate(`window.__interceptTurn = 'drop-after'`)
+  await browser.evaluate(`(() => {
+    const ta = document.querySelector('.composer textarea')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(ta, '响应丢失幂等测试B')
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('.composer .send').click()
+  })()`)
+  await browser.waitFor('!!document.querySelector(".pending-save-box") && !document.querySelector(".room[aria-busy=true]")')
+  const reqsBeforeDedupeResave = mockRequests.length
+  await browser.evaluate(`document.querySelector('.pending-save-box .primary').click()`)
+  await browser.waitFor('!document.querySelector(".pending-save-box") && document.querySelectorAll(".message").length === 9')
+  assert.equal(mockRequests.length, reqsBeforeDedupeResave, 'Idempotent re-save MUST NOT call LLM')
+  const afterDedupe = await browser.evaluate(`window.__origFetch('/api/worlds/' + ${JSON.stringify(ensembleWorld.id)}).then(r => r.json())`)
+  assert.equal(afterDedupe.messagesByScene[afterDedupe.activeSceneId].length, 9, 'Idempotent re-save MUST NOT duplicate committed bubbles')
+  await browser.evaluate(`if (window.__origFetch) { window.fetch = window.__origFetch; delete window.__origFetch }`)
+
+  // 11. Issue 7 E2E: 3-person group targeted @姐姐 -> LLM 502 -> Retry calls ONLY 姐姐 -> Undo removes BOTH user + reply!
+  //     Also verify departed targeted speaker refuses retry cleanly without widening!
+  const trioWorld = await browser.evaluate(`(async () => {
+    const res = await fetch('/api/worlds', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '三人重试测试',
+        characters: [
+          { name: '姐姐', persona: '嘴硬心软的大姐' },
+          { name: '堂姐', persona: '大学生堂姐' },
+          { name: '妈妈', persona: '温和的妈妈' },
+        ],
+        scenes: [{
+          title: '客厅',
+          kind: 'fixed',
+          present: ['姐姐', '堂姐', '妈妈'],
+          settings: { speechMode: 'all', maxSpeakers: 3, autoAdvance: false },
+        }],
+      }),
+    })
+    const w = await res.json()
+    location.hash = 'world/' + w.id
+    return w
+  })()`)
+  await browser.waitFor('document.querySelector(".chat-title-stack b")?.textContent === "三人重试测试" && !!document.querySelector("button[aria-label=\'@姐姐\']")')
+
+  // Click @姐姐 target chip, fail next LLM once, send message
+  failNextLlm = 1
+  await browser.evaluate(`(() => {
+    document.querySelector('button[aria-label="@姐姐"]').click()
+    const ta = document.querySelector('.composer textarea')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(ta, '姐，帮我拿一下书')
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('.composer .send').click()
+  })()`)
+  await browser.waitFor('!!document.querySelector(".error-box") && !document.querySelector(".room[aria-busy=true]")')
+
+  const dbAfterFail = await browser.evaluate(`fetch('/api/worlds/' + ${JSON.stringify(trioWorld.id)}).then(r => r.json())`)
+  assert.equal(dbAfterFail.messagesByScene[dbAfterFail.activeSceneId].length, 0, 'Failed turn with 0 replies must NOT persist orphan user message')
+
+  // Click "重新发送" -> MUST call ONLY 姐姐 (1 request, NOT 3!)
+  const reqsBeforeRetry = mockRequests.length
+  await browser.evaluate(`Array.from(document.querySelectorAll('.error-box button')).find(b => b.textContent.includes('重新发送')).click()`)
+  await browser.waitFor('document.querySelectorAll(".message").length === 2 && !document.querySelector(".room[aria-busy=true]")')
+  assert.equal(mockRequests.length - reqsBeforeRetry, 1, 'Targeted retry in 3-person group MUST call ONLY the 1 targeted speaker, not all 3')
+  assert.ok(mockRequests.at(-1).messages[0].content.includes('你就是「姐姐」'), 'Retry MUST call 姐姐 specifically')
+
+  // Click "撤回上一轮" -> MUST remove BOTH the user message AND 姐姐's reply together and restore draft!
+  await browser.evaluate(`document.querySelector('button[aria-label="撤回上一轮"]').click()`)
+  await browser.waitFor('document.querySelectorAll(".message").length === 0')
+  const restoredAfterUndo = await browser.evaluate(`document.querySelector('.composer textarea').value`)
+  assert.equal(restoredAfterUndo, '姐，帮我拿一下书')
+  const dbAfterUndo = await browser.evaluate(`fetch('/api/worlds/' + ${JSON.stringify(trioWorld.id)}).then(r => r.json())`)
+  assert.equal(dbAfterUndo.messagesByScene[dbAfterUndo.activeSceneId].length, 0, 'Undo after retry must withdraw BOTH user message and reply')
+
+  // Issue 7B: Departed targeted speaker MUST be refused cleanly on retry (never widen to remaining cast)
+  failNextLlm = 1
+  await browser.evaluate(`(() => {
+    const sisBtn = document.querySelector('button[aria-label="@姐姐"]')
+    if (sisBtn.getAttribute('aria-pressed') !== 'true') sisBtn.click()
+    const ta = document.querySelector('.composer textarea')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(ta, '姐，你还在客厅吗？')
+    ta.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('.composer .send').click()
+  })()`)
+  await browser.waitFor('!!document.querySelector(".error-box") && !document.querySelector(".room[aria-busy=true]")')
+
+  // Move 姐姐 out of scene via the world panel's presence button
+  await browser.evaluate(`(() => {
+    const row = Array.from(document.querySelectorAll('.bio-char')).find(el => el.textContent.includes('姐姐'))
+    row.querySelector('.presence-btn').click()
+  })()`)
+  await browser.waitFor('!document.querySelector("button[aria-label=\'@姐姐\']")')
+
+  const reqsBeforeDepartedRetry = mockRequests.length
+  await browser.evaluate(`Array.from(document.querySelectorAll('.error-box button')).find(b => b.textContent.includes('重新发送')).click()`)
+  await browser.waitFor('document.querySelector(".error-box")?.textContent.includes("已离场")')
+  assert.equal(mockRequests.length, reqsBeforeDepartedRetry, 'Retry with departed targeted speaker MUST NOT call remaining characters')
+  const restoredDepartedDraft = await browser.evaluate(`document.querySelector('.composer textarea').value`)
+  assert.equal(restoredDepartedDraft, '姐，你还在客厅吗？')
 
   assert.deepEqual(browser.pageErrors, [], `Unexpected browser runtime errors: ${browser.pageErrors.join('; ')}`)
 })

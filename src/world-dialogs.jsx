@@ -9,7 +9,7 @@ import { roster } from './characters'
 import { WORLD_IMPORT_PROMPT_TEMPLATE } from '../world-import.mjs'
 import { applyClockPreset, formatClock } from '../world-clock.mjs'
 import { applyServerWorldOps, createServerWorld, importServerWorldPack } from './world-api'
-import { compressWorld, compressionRange } from './story'
+import { compressWorld, splitTurns, worldCompressionRange } from './story'
 
 const SCOPE_LABELS = {
   world_fact: '世界常识',
@@ -539,15 +539,18 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
   async function runCompressNow() {
     if (!(data.memoryProvider || data.provider)) { settings?.(); return }
     const msgs = world.messagesByScene[scene.id] || []
-    const range = compressionRange({ through: scene.summaryThrough || 0 }, msgs, data, true)
-    if (!range) { setError('当前没有足够的新消息可压缩归档。'); return }
+    const range = worldCompressionRange(scene, msgs, data, { manual: true })
+    if (!range) {
+      setError(scene.lastUndoableTurnId ? '当前最新一轮仍可撤回，暂不纳入压缩（再聊一轮后即可归档前面轮次）。' : '当前没有足够的新对话轮次可压缩归档。')
+      return
+    }
     setBusy('正在压缩记忆并整理知情范围…'); setError(''); setOkMsg('')
     try {
       const ctl = new AbortController()
       const ops = await compressWorld(world, scene, range, msgs, data, ctl.signal)
       const res = await applyServerWorldOps(world.id, ops, world.revision)
       onApplied(res.world)
-      setOkMsg(`已完成归档（已覆盖至第 ${range[1]} 条消息）。`)
+      setOkMsg(`已完成归档（已覆盖至第 ${range[1]} 条消息，跳过当前可撤回轮次）。`)
     } catch (err) {
       setError(err.message || '压缩失败。')
     } finally { setBusy('') }
@@ -558,7 +561,8 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
   [world.memories, memFilter])
 
   const msgs = world.messagesByScene[scene.id] || []
-  const canCompress = Boolean(compressionRange({ through: scene.summaryThrough || 0 }, msgs, data, true))
+  const unarchivedTurns = useMemo(() => splitTurns(msgs, scene.summaryThrough || 0).filter(t => t.completed).length, [msgs, scene.summaryThrough])
+  const canCompress = Boolean(worldCompressionRange(scene, msgs, data, { manual: true }))
 
   return <Dialog title={`世界管理 · ${world.name}`} close={close} className="world-modal world-studio">
     <div className="studio-tabs">
@@ -671,8 +675,9 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
 
     {tab === 'memories' && <div className="world-form">
       <div className="summary-head">
-        <span>当前场景已归档 {scene.summaryThrough || 0} / {msgs.length} 条</span>
-        <button type="button" className="text-btn" disabled={!!busy || !canCompress} onClick={runCompressNow}>
+        <span>已归档 {scene.summaryThrough || 0} / {msgs.length} 条 · 未归档 {unarchivedTurns} 轮</span>
+        <button type="button" className="text-btn" disabled={!!busy || !canCompress} onClick={runCompressNow}
+          title={!canCompress && scene.lastUndoableTurnId ? '最新一轮仍可撤回，暂不纳入压缩' : undefined}>
           <Sparkles size={14}/>立即压缩归档
         </button>
       </div>

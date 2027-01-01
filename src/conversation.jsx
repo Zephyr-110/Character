@@ -13,17 +13,18 @@ import {
 } from 'lucide-react'
 import { Portrait, HeartBtn, IconBtn, ScenarioCard } from './discover'
 import { openingReplies, scenarioForRole } from './scenarios'
-import { requestChat, pictures, updateAlbum } from './storage'
+import { requestChat, historyForTurns, pictures, updateAlbum } from './storage'
 import { ArtStudio, Journal } from './studio'
 import {
-  narrator, storyOf, direct, recall, recallWorldMemories, narrate, compress, compressWorld, ensembleReply,
-  compressionRange, generate, changeOfScene, scenePrompt,
+  narrator, storyOf, direct, recall, recallWorldMemories, recallPublicMemories, narrate,
+  compress, compressWorld, ensembleReply, compressionRange, worldCompressionRange,
+  generate, changeOfScene, scenePrompt,
 } from './story'
 import {
   applyServerWorldOps, commitServerTurn, undoServerTurn, replaceServerLast,
   restoreServerVersion, listServerArt,
 } from './world-api'
-import { extractStateDirective, hasEpistemicDivergence, isAudienceAllowed, stripControlBlock } from '../epistemic.mjs'
+import { extractStateDirective, filterMessagesVisibleToAll, hasEpistemicDivergence, isAudienceAllowed, stripControlBlock } from '../epistemic.mjs'
 import { baselineTurnMinutes } from '../world-clock.mjs'
 import { ConfigMenuDialog, WorldClockDialog, WorldStudioDialog } from './world-dialogs'
 import { DirectorPanel } from './director-panel'
@@ -102,8 +103,16 @@ export function Conversation({
   }, [isUnified, worldData, activeScene])
 
   const [optimisticMsgs, setOptimisticMsgs] = useState(null)
+  const [pendingSave, setPendingSave] = useState(null)
+  const [savingPending, setSavingPending] = useState(false)
+  const [failedTurn, setFailedTurn] = useState(null)
   useEffect(() => {
-    if (!stream.current) setOptimisticMsgs(null)
+    if (!stream.current) {
+      setOptimisticMsgs(null)
+      setPendingSave(null)
+      setFailedTurn(null)
+      setError('')
+    }
   }, [worldData?.id, activeScene?.id])
 
   const unifiedProfile = useMemo(() => {
@@ -296,7 +305,7 @@ export function Conversation({
   }, [hitIndex, searchQuery, art, reading.showThoughts])
 
   const groupKey = JSON.stringify(group)
-  useEffect(() => { retryPlan.current = null; setError('') }, [groupKey])
+  useEffect(() => { retryPlan.current = null; if (!isUnified) setError('') }, [groupKey, isUnified])
   useEffect(() => {
     if (world && messages.at(-1)?.scene) { retryPlan.current = null; setError(''); warn('') }
   }, [messages, world])
@@ -335,11 +344,37 @@ export function Conversation({
       }))
   }
 
+  function buildPublicRelations(worldObj, presentIds) {
+    const byId = new Map(worldObj.characters.map(ch => [ch.id, ch]))
+    const nameOf = id => id === 'player' ? (data.nickname || '玩家') : (byId.get(id)?.name || id)
+    const allowed = new Set([...presentIds, 'player'])
+    return (worldObj.relations || [])
+      .filter(r => allowed.has(r.fromId) && allowed.has(r.toId))
+      .map(r => ({
+        fromName: nameOf(r.fromId),
+        toName: nameOf(r.toId),
+        label: r.label,
+        attitude: r.attitude,
+        affinity: r.affinity,
+      }))
+  }
+
   function send(text, retry = false) {
-    if (savingPaused || stream.current || invalidGroup || (!retry && !text.trim())) return
+    if (savingPaused || pendingSave || stream.current || invalidGroup || (!retry && !text.trim())) return
     if (!currentModel) { modal({ kind: 'settings' }); return }
     const replace = retry && last?.role === 'assistant'
     const visibleIds = isUnified ? presentChars.map(m => m.id) : undefined
+    const targetForTurn = retry ? (last?.target || '') : (group ? selected : '')
+    const modeForTurn = retry ? (last?.speechMode || effectiveSpeechMode) : (group ? effectiveSpeechMode : '')
+    const smartForTurn = retry
+      ? (last?.speechMode ? ['smart', 'ensemble'].includes(last.speechMode) : Boolean(last?.smart))
+      : smart
+
+    if (retry && group && !replace && targetForTurn && !members.some(m => m.id === targetForTurn)) {
+      warn('原指定角色已离场，请重新选择发言角色。')
+      return
+    }
+
     const next = retry ? (replace ? messages.slice(0, -1) : messages) : [
       ...messages,
       {
@@ -347,31 +382,56 @@ export function Conversation({
         content: text.trim(),
         ...(visibleIds ? { visibleTo: visibleIds } : {}),
         ...(group && selected ? { target: selected } : {}),
+        ...(group ? { speechMode: effectiveSpeechMode } : {}),
       },
     ]
-    const plan = group && !replace ? recipients(members, next.at(-1).content,
-      retry ? last.target : selected, retry ? last.smart : smart) : null
-    if (plan?.blocked) { warn('原来的发言人已变化，请重新点名发送。'); return }
+    const plan = group && !replace ? recipients(members, next.at(-1).content, targetForTurn, smartForTurn) : null
+    if (plan?.blocked) { warn('原来的发言人已离场或变化，请重新点名或选择发言角色。'); return }
     const queue = !group ? [c] : replace ? [member(last.author)].filter(Boolean) : plan.queue
     if (!queue.length) return
+    setFailedTurn(null)
     if (!retry) {
       setSettledIndex(-1)
       if (plan?.choose) next.at(-1).smart = true
       update(next)
     }
-    if (isUnified) runUnified(next, queue, replace, plan?.choose, retry ? null : text.trim())
-    else runLegacy(next, queue, replace, plan?.choose)
+    if (isUnified) {
+      const targetName = targetForTurn ? (member(targetForTurn)?.name || '') : ''
+      const retryTurnId = retry && last?.role === 'user' ? (last.turnId || '') : ''
+      runUnified(next, queue, replace, Boolean(plan?.choose), {
+        userText: retry ? null : text.trim(),
+        targetId: targetForTurn,
+        targetName,
+        speechMode: modeForTurn,
+        turnId: retryTurnId || crypto.randomUUID(),
+        appendToTurnId: retryTurnId,
+      })
+    } else runLegacy(next, queue, replace, plan?.choose)
     return true
   }
 
-  async function runUnified(history, queue, replacing = false, choose = false, userText = null) {
-    if (savingPaused || stream.current) return
+  async function runUnified(history, queue, replacing = false, choose = false, turnMeta = null) {
+    if (savingPaused || pendingSave || stream.current) return
     if (!currentModel) { modal({ kind: 'settings' }); return }
     const ctl = new AbortController()
     stream.current = ctl
     if (searchQuery) clearSearch()
     follow.current = true
-    setError(''); warn(''); setConflictNotice(false); setSettledIndex(-1)
+    setError(''); warn(''); setConflictNotice(false); setFailedTurn(null); setSettledIndex(-1)
+
+    const meta = typeof turnMeta === 'string'
+      ? { userText: turnMeta, targetId: '', targetName: '', speechMode: effectiveSpeechMode, turnId: crypto.randomUUID(), appendToTurnId: '' }
+      : {
+          userText: turnMeta?.userText ?? null,
+          targetId: turnMeta?.targetId || '',
+          targetName: turnMeta?.targetName || '',
+          speechMode: turnMeta?.speechMode || effectiveSpeechMode,
+          turnId: turnMeta?.turnId || crypto.randomUUID(),
+          appendToTurnId: turnMeta?.appendToTurnId || '',
+        }
+    const { userText, targetId, targetName, speechMode: runSpeechMode, turnId } = meta
+    const appendToTurnId = meta.appendToTurnId
+    const attemptId = crypto.randomUUID()
 
     let currentWorld = worldData
     let currentScene = activeScene
@@ -384,6 +444,8 @@ export function Conversation({
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
     const committedReplies = []
     let mergedDelta = {}
+    let initialQueue = [...queue]
+    const initialChoose = choose
 
     const mergeDelta = delta => {
       if (!delta) return
@@ -415,6 +477,7 @@ export function Conversation({
         currentScene = persisted.scenes.find(s => s.id === persisted.activeSceneId) || persisted.scenes[0]
         queue = queue.map(ch => ch === narrator ? narrator
           : (persisted.characters.find(p => p.id === remapId(ch.id)) || persisted.characters[0] || ch))
+        initialQueue = [...queue]
         next = next.map(m => ({
           ...m,
           ...(m.author ? { author: remapId(m.author) } : {}),
@@ -434,10 +497,10 @@ export function Conversation({
         .filter(ch => !presentIds.includes(ch.id))
         .map(ch => ch.name)
 
-      // Auto memory compression (epistemic-aware)
-      const range = compressionRange({ through: currentScene.summaryThrough || 0 }, next, data)
+      // Turn-based automatic memory compression (zero context gap, always skips undoable turn)
+      const range = worldCompressionRange(currentScene, next, data)
       if (range && !replacing) {
-        step('正在整理长期记忆…')
+        step('正在整理早期对话记忆…')
         try {
           const ops = await compressWorld(currentWorld, currentScene, range, next, data, ctl.signal)
           ctl.signal.throwIfAborted()
@@ -447,7 +510,7 @@ export function Conversation({
           onWorldUpdated?.(currentWorld)
         } catch (e) {
           if (ctl.signal.aborted) throw e
-          warn('自动记忆归档失败，已保留原文。' + e.message)
+          warn('自动记忆归档失败，已保留全部未归档原文，下次将继续尝试。' + e.message)
         }
       }
 
@@ -456,23 +519,50 @@ export function Conversation({
         && presentIds.every(id => isAudienceAllowed(summaryKnowers, id))
       const summaryCtx = currentScene.summary ? `前情提要：${currentScene.summary}` : ''
       const sharedCtx = [
+        currentWorld.name && `世界：${currentWorld.name}`,
         currentWorld.premise && `世界背景：${currentWorld.premise}`,
+        currentWorld.rules && `世界规则：${currentWorld.rules}`,
+        currentWorld.clock?.label && `当前世界时间：${currentWorld.clock.label}`,
         currentScene.description && `当前场景：${currentScene.description}`,
+        currentWorld.directorNotes && `长期演出指引：${currentWorld.directorNotes}`,
+        currentScene.tempDirection && `本场临时指引：${currentScene.tempDirection}`,
         summaryPublicForAllPresent && summaryCtx,
       ].filter(Boolean).join('\n')
+
+      // Full unarchived turn window for epistemic divergence & ensemble context (never truncates mid-window!)
+      const unarchivedHistory = historyForTurns(next, {
+        retainTurns: data.memory || 16,
+        through: summaryPublicForAllPresent ? (currentScene.summaryThrough || 0) : 0,
+        autoMemory: Boolean(data.autoMemory),
+        keepOpening: false,
+      })
 
       // Hybrid group scheduler:
       // Use 1-call ensemble ONLY when user/scene wants 'ensemble' AND zero epistemic divergence exists!
       const isNarratorOnly = queue.length === 1 && queue[0] === narrator
       const canTryEnsemble = !replacing && !isNarratorOnly && choose && effectivePresent.length > 1
-        && effectiveSpeechMode === 'ensemble'
-        && !hasEpistemicDivergence(presentIds, next.slice(-12), currentWorld.memories, summaryKnowers)
+        && runSpeechMode === 'ensemble'
+        && !hasEpistemicDivergence(presentIds, unarchivedHistory, currentWorld.memories, summaryKnowers)
 
       if (canTryEnsemble) {
         step('正在生成多人同屏互动…')
         try {
-          const turns = await ensembleReply(effectivePresent, next, sharedCtx, data, ctl.signal, sceneCfg.maxSpeakers || 2)
+          const publicMsgsForRecall = filterMessagesVisibleToAll(unarchivedHistory, presentIds)
+          const publicMemories = await recallPublicMemories(currentWorld.memories, presentIds, publicMsgsForRecall, data, ctl.signal, warn)
           ctl.signal.throwIfAborted()
+          const turns = await ensembleReply({
+            world: currentWorld,
+            scene: currentScene,
+            members: effectivePresent,
+            messages: unarchivedHistory,
+            data,
+            publicMemories,
+            relations: buildPublicRelations(currentWorld, presentIds),
+            availableCast,
+            maxSpeakers: sceneCfg.maxSpeakers || 2,
+          }, ctl.signal)
+          ctl.signal.throwIfAborted()
+          if (turns.stateDelta) mergeDelta(mergeDeltaPermissions(turns.stateDelta, sceneCfg))
           for (const turn of turns) {
             const { text: cleanText, directive: stateDelta } = extractStateDirective(turn.content)
             mergeDelta(mergeDeltaPermissions(stateDelta, sceneCfg))
@@ -497,7 +587,7 @@ export function Conversation({
         step('正在决定自然接话人物…')
         const picked = await direct(
           { name: currentScene.title, members: effectivePresent },
-          next, sharedCtx, data, ctl.signal, sceneCfg.maxSpeakers || 2,
+          unarchivedHistory, sharedCtx, data, ctl.signal, sceneCfg.maxSpeakers || 2, presentIds,
         )
         turnTargets = picked.turnTargets || {}
         queue = picked
@@ -519,7 +609,7 @@ export function Conversation({
         setLive({ character, text: '', replacing, index, count: queue.length })
 
         if (character === narrator) {
-          await narrate(c, next, sharedCtx, data, ctl.signal, emit)
+          await narrate(c, unarchivedHistory, sharedCtx, data, ctl.signal, emit, presentIds)
         } else {
           const liveChar = currentWorld.characters.find(ch => ch.id === character.id) || character
           const multiNow = effectivePresent.length > 1
@@ -532,6 +622,8 @@ export function Conversation({
             nickname: data.nickname,
             provider: currentModel.id,
             memory: data.memory,
+            autoMemory: Boolean(data.autoMemory),
+            turnBased: true,
             context: charCanSeeSummary ? summaryCtx : undefined,
             summaryKnowers,
             through: charCanSeeSummary ? (currentScene.summaryThrough || 0) : 0,
@@ -589,8 +681,17 @@ export function Conversation({
       }
       const finalDelta = Object.keys(mergedDelta).length ? mergedDelta : null
 
-      // Persist atomically to SQLite
+      // Persist atomically to SQLite (with idempotency key `turnId` & `attemptId`)
       commitStarted = true
+      const userPayload = userText !== null
+        ? {
+            content: userText,
+            visibleTo: presentIds,
+            ...(targetId ? { target: targetId } : {}),
+            ...(runSpeechMode ? { speechMode: runSpeechMode } : {}),
+          }
+        : null
+
       if (replacing && committedReplies.length) {
         const lastRep = committedReplies.at(-1)
         const updated = await replaceServerLast(currentWorld.id, currentScene.id, {
@@ -602,9 +703,12 @@ export function Conversation({
         })
         setOptimisticMsgs(null)
         onWorldUpdated?.(updated)
-      } else if (userText !== null || committedReplies.length) {
+      } else if (userPayload !== null || committedReplies.length) {
         const res = await commitServerTurn(currentWorld.id, currentScene.id, {
-          userMessage: userText !== null ? { content: userText, visibleTo: presentIds } : null,
+          turnId,
+          appendToTurnId,
+          attemptId,
+          userMessage: userPayload,
           assistantMessages: committedReplies,
           stateDelta: finalDelta,
           expectedRevision: currentWorld.revision,
@@ -631,8 +735,13 @@ export function Conversation({
     } catch (err) {
       if (stream.current !== ctl) return
       activePacer?.stop()
+      const errMsg = ctl.signal.aborted
+        ? '已停止生成。'
+        : err instanceof TypeError
+          ? '网络连接失败，未能保存到服务器。'
+          : (err?.message || '生成或保存失败，请重试。')
 
-      // On 409 optimistic concurrency conflict, NEVER force-write over the server!
+      // 1. On 409 optimistic concurrency conflict, NEVER force-write over the server!
       if (err?.status === 409) {
         setOptimisticMsgs(null)
         if (!replacing && userText) setRestoredDraft({ id: Date.now(), text: userText })
@@ -641,51 +750,137 @@ export function Conversation({
         return
       }
 
-      // Save interrupted partial fragment ONLY if streaming stopped BEFORE commit started,
-      // preserving exact `visibleTo` and `expectedRevision` so we never overwrite conflicts.
-      if (!commitStarted && !replacing && currentWorld && !currentWorld.previewOnly) {
-        if (answer.trim() && index < queue.length) {
-          const character = queue[index]
-          const { text: cleanText } = extractStateDirective(answer)
-          const finalContent = cleanText || stripControlBlock(answer).trim()
-          if (finalContent) {
-            committedReplies.push({
-              author: character.id,
-              speaker: character.name,
+      // 2. Model generation SUCCEEDED, but SQLite commit failed due to network / 5xx:
+      // NEVER leave phantom messages in `optimisticMsgs`! Surface explicit pendingSave card
+      // so user can re-save directly (idempotently via `turnId`) without calling the model again.
+      if (commitStarted) {
+        setOptimisticMsgs(null)
+        const userPayload = userText !== null
+          ? {
+              content: userText,
               visibleTo: latestPresentIds,
-              content: finalContent,
-              interrupted: true,
-            })
-            next = [...next, withAnswer(null, finalContent, { author: character.id, speaker: character.name, visibleTo: latestPresentIds }, true)]
-            setOptimisticMsgs(next)
-          }
-        }
-        if (userText !== null || committedReplies.length) {
-          try {
-            const res = await commitServerTurn(currentWorld.id, currentScene.id, {
-              userMessage: userText !== null ? { content: userText, visibleTo: latestPresentIds } : null,
-              assistantMessages: committedReplies,
-              stateDelta: null,
-              expectedRevision: currentWorld.revision,
-            })
-            setOptimisticMsgs(null)
-            onWorldUpdated?.(res.world)
-          } catch (commitErr) {
-            if (commitErr?.status === 409) {
-              setOptimisticMsgs(null)
-              if (userText) setRestoredDraft({ id: Date.now(), text: userText })
-              setConflictNotice(true)
-              setError('当前世界已在另一台设备更新，请同步最新后再继续。')
-              return
+              ...(targetId ? { target: targetId } : {}),
+              ...(runSpeechMode ? { speechMode: runSpeechMode } : {}),
             }
-          }
+          : null
+        const finalDelta = Object.keys(mergedDelta).length ? mergedDelta : null
+        setPendingSave({
+          kind: replacing ? 'replace' : 'turn',
+          worldId: currentWorld.id,
+          sceneId: currentScene.id,
+          turnId,
+          appendToTurnId,
+          attemptId,
+          expectedRevision: currentWorld.revision,
+          userMessage: userPayload,
+          assistantMessages: committedReplies,
+          stateDelta: finalDelta,
+          error: errMsg,
+        })
+        return
+      }
+
+      // 3. Streaming failed or stopped BEFORE commit started:
+      if (answer.trim() && !replacing && index < queue.length) {
+        const character = queue[index]
+        const { text: cleanText } = extractStateDirective(answer)
+        const finalContent = cleanText || stripControlBlock(answer).trim()
+        if (finalContent) {
+          committedReplies.push({
+            author: character.id,
+            speaker: character.name,
+            visibleTo: latestPresentIds,
+            content: finalContent,
+            interrupted: true,
+          })
+          index++
         }
       }
 
+      // 3A. If at least one partial/complete reply was produced, commit what we have under `turnId`
+      //     (preserving exact `target` / `speechMode` and `visibleTo`), and offer targeted retry for remaining speakers.
+      if (!replacing && currentWorld && !currentWorld.previewOnly && committedReplies.length > 0) {
+        const userPayload = userText !== null
+          ? {
+              content: userText,
+              visibleTo: latestPresentIds,
+              ...(targetId ? { target: targetId } : {}),
+              ...(runSpeechMode ? { speechMode: runSpeechMode } : {}),
+            }
+          : null
+        try {
+          const res = await commitServerTurn(currentWorld.id, currentScene.id, {
+            turnId,
+            appendToTurnId,
+            attemptId,
+            userMessage: userPayload,
+            assistantMessages: committedReplies,
+            stateDelta: null,
+            expectedRevision: currentWorld.revision,
+          })
+          setOptimisticMsgs(null)
+          onWorldUpdated?.(res.world)
+          if (index < queue.length) {
+            setFailedTurn({
+              userText: null,
+              targetId,
+              targetName,
+              speechMode: runSpeechMode,
+              choose: false,
+              remainingSpeakerIds: queue.slice(index).map(ch => ch.id),
+              turnId: res.turnId,
+              appendToTurnId: res.turnId,
+              error: errMsg,
+            })
+          }
+          setError(errMsg)
+          return
+        } catch (commitErr) {
+          setOptimisticMsgs(null)
+          if (commitErr?.status === 409) {
+            if (userText) setRestoredDraft({ id: Date.now(), text: userText })
+            setConflictNotice(true)
+            setError('当前世界已在另一台设备更新，请同步最新后再继续。')
+            return
+          }
+          setPendingSave({
+            kind: 'turn',
+            worldId: currentWorld.id,
+            sceneId: currentScene.id,
+            turnId,
+            appendToTurnId,
+            attemptId,
+            expectedRevision: currentWorld.revision,
+            userMessage: userPayload,
+            assistantMessages: committedReplies,
+            stateDelta: null,
+            error: commitErr?.message || errMsg,
+          })
+          return
+        }
+      }
+
+      // 3B. Zero replies succeeded: NEVER write an orphan user-only turn to DB!
+      //     Clear optimistic messages so DB and UI stay 100% consistent, and record `failedTurn`
+      //     preserving the exact targeted speaker, speechMode, and turnId for clean retry.
+      setOptimisticMsgs(null)
       if (ctl.signal.aborted && replacing) {
         warn('已停止生成，原回复已保留。')
+      } else if (!replacing && (userText !== null || appendToTurnId)) {
+        setFailedTurn({
+          userText,
+          targetId,
+          targetName,
+          speechMode: runSpeechMode,
+          choose: initialChoose,
+          remainingSpeakerIds: initialQueue.map(ch => ch.id),
+          turnId,
+          appendToTurnId,
+          error: errMsg,
+        })
+        setError(errMsg)
       } else {
-        setError(ctl.signal.aborted ? '已停止生成。' : err instanceof TypeError ? '无法连接服务，请确认 Echo 正在运行。' : (err?.message || '生成失败，请重试。'))
+        setError(errMsg)
       }
     } finally {
       activePacer?.stop()
@@ -797,6 +992,140 @@ export function Conversation({
     : isUnified ? !last?.opening && Boolean(last) && (last.role === 'user' || last.role === 'assistant')
     : group ? !invalidGroup && !last?.opening && (last?.role === 'user' || member(last?.author)) : !first
 
+  async function handleResavePending() {
+    if (!pendingSave || savingPending) return
+    setSavingPending(true); setError(''); warn('')
+    try {
+      if (pendingSave.kind === 'replace' && pendingSave.assistantMessages.length) {
+        const lastRep = pendingSave.assistantMessages.at(-1)
+        const updated = await replaceServerLast(pendingSave.worldId, pendingSave.sceneId, {
+          content: lastRep.content,
+          author: lastRep.author,
+          speaker: lastRep.speaker,
+          interrupted: lastRep.interrupted,
+          stateDelta: pendingSave.stateDelta,
+        })
+        setPendingSave(null)
+        onWorldUpdated?.(updated)
+        warn('已成功保存到服务器。')
+      } else {
+        const res = await commitServerTurn(pendingSave.worldId, pendingSave.sceneId, {
+          turnId: pendingSave.turnId,
+          appendToTurnId: pendingSave.appendToTurnId,
+          attemptId: pendingSave.attemptId,
+          userMessage: pendingSave.userMessage,
+          assistantMessages: pendingSave.assistantMessages,
+          stateDelta: pendingSave.stateDelta,
+          expectedRevision: pendingSave.expectedRevision,
+        })
+        setPendingSave(null)
+        onWorldUpdated?.(res.world)
+        warn(res.deduplicated ? '服务器已存在本轮记录，已自动同步且未重复写入。' : '已成功保存到服务器。')
+      }
+    } catch (err) {
+      if (err?.status === 409) {
+        const textToRestore = pendingSave.userMessage?.content
+        setPendingSave(null)
+        if (textToRestore) setRestoredDraft({ id: Date.now(), text: textToRestore })
+        setConflictNotice(true)
+        setError('当前世界已在另一台设备更新，你的输入已放回输入框，请先点「同步最新」。')
+      } else {
+        setPendingSave(old => old ? { ...old, error: err?.message || '重新保存失败，请检查网络后重试。' } : null)
+      }
+    } finally {
+      setSavingPending(false)
+    }
+  }
+
+  function handleDiscardPending() {
+    if (!pendingSave || savingPending) return
+    const textToRestore = pendingSave.userMessage?.content
+    setPendingSave(null)
+    setError('')
+    if (textToRestore) {
+      setRestoredDraft({ id: Date.now(), text: textToRestore })
+      warn('已放弃未保存的回复，原输入已放回输入框。')
+    }
+  }
+
+  function handleRetryFailedTurn() {
+    if (!failedTurn || busy || savingPaused || pendingSave) return
+    const ft = failedTurn
+    // 1. Verify explicitly targeted speaker is still present (never silently widen to all!)
+    if (ft.targetId && !presentChars.some(ch => ch.id === ft.targetId)) {
+      setFailedTurn(null)
+      if (ft.userText) setRestoredDraft({ id: Date.now(), text: ft.userText })
+      setError(`原指定角色「${ft.targetName || '该角色'}」已离场，请重新选择发言角色后再发送。`)
+      return
+    }
+    // 2. Reconstruct exact speaker queue
+    let retryQueue = []
+    let retryChoose = false
+    if (group) {
+      if (ft.userText !== null) {
+        const smartMode = ['smart', 'ensemble'].includes(ft.speechMode)
+        const plan = recipients(members, ft.userText, ft.targetId, smartMode)
+        if (plan?.blocked) {
+          setFailedTurn(null)
+          setRestoredDraft({ id: Date.now(), text: ft.userText })
+          setError('原指定或 @点名 的角色已离场，请重新选择发言角色后再发送。')
+          return
+        }
+        retryQueue = plan.queue
+        retryChoose = Boolean(plan.choose)
+      } else {
+        const presentById = new Map(presentChars.map(ch => [ch.id, ch]))
+        const missing = (ft.remainingSpeakerIds || []).filter(id => id !== narrator.id && !presentById.has(id))
+        if (missing.length) {
+          setFailedTurn(null)
+          setError('原待回复角色已离场，请重新选择发言角色。')
+          return
+        }
+        retryQueue = (ft.remainingSpeakerIds || []).map(id => id === narrator.id ? narrator : presentById.get(id)).filter(Boolean)
+      }
+    } else {
+      retryQueue = [c]
+    }
+    if (!retryQueue.length) {
+      setFailedTurn(null)
+      setError('当前没有可回复的在场角色。')
+      return
+    }
+
+    const baseMessages = worldData.messagesByScene?.[activeScene.id] || []
+    const visibleIds = presentChars.map(m => m.id)
+    const nextHistory = ft.userText !== null
+      ? [...baseMessages, {
+          role: 'user',
+          content: ft.userText,
+          visibleTo: visibleIds,
+          ...(ft.targetId ? { target: ft.targetId } : {}),
+          ...(ft.speechMode ? { speechMode: ft.speechMode } : {}),
+        }]
+      : baseMessages
+    if (ft.userText !== null) setOptimisticMsgs(nextHistory)
+    setFailedTurn(null)
+    runUnified(nextHistory, retryQueue, false, retryChoose, {
+      userText: ft.userText,
+      targetId: ft.targetId,
+      targetName: ft.targetName,
+      speechMode: ft.speechMode,
+      turnId: ft.turnId,
+      appendToTurnId: ft.appendToTurnId,
+    })
+  }
+
+  function handleRestoreFailedDraft() {
+    if (!failedTurn) return
+    const textToRestore = failedTurn.userText
+    setFailedTurn(null)
+    setError('')
+    if (textToRestore) {
+      setRestoredDraft({ id: Date.now(), text: textToRestore })
+      warn('原消息已放回输入框。')
+    }
+  }
+
   function retryLast() {
     if (!last) return
     if (last.author === narrator.id) {
@@ -805,8 +1134,12 @@ export function Conversation({
       return
     }
     if (isUnified && last.role === 'assistant') {
-      const targetChar = worldData.characters.find(ch => ch.id === last.author) || presentChars[0]
-      if (targetChar) runUnified(messages.slice(0, -1), [targetChar], true, false, null)
+      const targetChar = presentChars.find(ch => ch.id === last.author)
+      if (!targetChar) {
+        warn('原发言角色已离场，无法重新生成该条回复。')
+        return
+      }
+      runUnified(messages.slice(0, -1), [targetChar], true, false, null)
       return
     }
     send('', true)
@@ -878,7 +1211,7 @@ export function Conversation({
   const onOpenAlbum = useCallback((at, focus) => show({ kind: 'art', at, initial: 'album', focus }), [])
   const openFormatHelp = useCallback(() => show({ kind: 'format' }), [])
 
-  const canUndo = isUnified && !worldData.previewOnly && Boolean(activeScene?.lastUndoableTurnId)
+  const canUndo = isUnified && !worldData.previewOnly && !pendingSave && Boolean(activeScene?.lastUndoableTurnId)
   const heartProps = { c: { ...c, id: c.templateId || c.id }, favorites: data.favorites, favorite }
 
   const tools = isUnified ? [
@@ -903,7 +1236,7 @@ export function Conversation({
     if (studio?.kind === 'tools') show(null)
     action()
   }} aria-label={title} title={title === '续聊一轮' ? '不发送草稿 · ' + continuation.label : undefined}
-    disabled={busy || (title === '续聊一轮' && continuation.missing) || (['旁白', '续聊一轮'].includes(title) && (savingPaused || !messages.length || !!invalidGroup))}>
+    disabled={busy || (title === '续聊一轮' && continuation.missing) || (['旁白', '续聊一轮', '撤回上一轮'].includes(title) && (savingPaused || Boolean(pendingSave) || !messages.length || !!invalidGroup))}>
     <Icon size={15}/>{title}{title === '续聊一轮' && <small>{continuation.missing ? '请重新选人' : continuation.label}</small>}
   </button>)
 
@@ -1005,7 +1338,7 @@ export function Conversation({
             hitIndex={hitIndex}
             searchQuery={searchQuery}
             onRestore={onRestoreStable}
-            onRetry={!busy && canRetry ? onRetryStable : null}
+            onRetry={!busy && !pendingSave && canRetry ? onRetryStable : null}
             replacing={!!live?.replacing}
             settledIndex={settledIndex}
             showThoughts={reading.showThoughts}
@@ -1016,9 +1349,33 @@ export function Conversation({
           {live && <Message voices={voices} text={live.text} c={live.character} speaker={(group || live.character === narrator) && live.character.name} showThoughts={reading.showThoughts} speechMode={reading.speechMode} pending/>}
           {progress && <p className="running" role="status">{progress}</p>}
           {notice && <p className="tip">{notice}</p>}
-          {error && <div role="alert" className="error-box">
-            <span>{error}</span>
+          {pendingSave && <div role="alert" className="pending-save-box">
+            <div className="pending-save-head">
+              <strong>回复已生成，但尚未保存到服务器</strong>
+              <span>{pendingSave.error}</span>
+            </div>
+            <div className="pending-save-preview">
+              {pendingSave.userMessage?.content && <p><b>你：</b>{pendingSave.userMessage.content}</p>}
+              {pendingSave.assistantMessages.map((m, i) => (
+                <p key={i}><b>{m.speaker || '角色'}：</b>{m.content}</p>
+              ))}
+            </div>
+            <div className="pending-save-actions">
+              <button type="button" className="primary" disabled={savingPending} onClick={handleResavePending}>
+                <RefreshCw size={14}/>{savingPending ? '保存中…' : '重新保存（不重复调用模型）'}
+              </button>
+              <button type="button" className="secondary" disabled={savingPending} onClick={handleDiscardPending}>
+                放弃回复并放回输入框
+              </button>
+            </div>
+          </div>}
+          {(error || failedTurn) && <div role="alert" className="error-box">
+            <span>{error || failedTurn?.error}</span>
             {conflictNotice && onRefreshWorld ? <button type="button" onClick={() => { setConflictNotice(false); setError(''); onRefreshWorld(worldData.id) }}><RefreshCw size={14}/>同步最新</button>
+              : isUnified && failedTurn ? <div className="error-box-actions">
+                <button type="button" disabled={busy || savingPaused || !!pendingSave} onClick={handleRetryFailedTurn}>重新发送</button>
+                {failedTurn.userText && <button type="button" disabled={busy} onClick={handleRestoreFailedDraft}>放回输入框</button>}
+              </div>
               : !isUnified && <button type="button" disabled={busy || savingPaused} onClick={() => {
                 const plan = retryPlan.current
                 if (plan && JSON.stringify(plan.expected) !== JSON.stringify(messages)) {
@@ -1040,7 +1397,7 @@ export function Conversation({
             <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'all'} onClick={() => { setTarget(''); setSpeechOverride('all') }} disabled={busy}>全员</button>
             {members.map(m => <button key={m.id} type="button" aria-label={`@${m.name}`} aria-pressed={selected === m.id} onClick={() => { setSpeechOverride('all'); setTarget(m.id === selected ? '' : m.id); input.current.focus() }} disabled={busy}><Portrait c={m}/><span className="target-name"><span>@</span>{m.name}</span></button>)}
           </div>)}
-        <Composer {...{ scroller, follow, immersive, savingPaused, restoredDraft }} clearTarget={() => setTarget('')} hasModel={models.some(m => m.purpose === 'text')} openTools={world ? null : () => show({ kind: 'tools' })} openFormatHelp={openFormatHelp} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
+        <Composer {...{ scroller, follow, immersive, restoredDraft }} savingPaused={savingPaused || Boolean(pendingSave)} clearTarget={() => setTarget('')} hasModel={models.some(m => m.purpose === 'text')} openTools={world ? null : () => show({ kind: 'tools' })} openFormatHelp={openFormatHelp} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
       </div>
     </div>
 
@@ -1082,7 +1439,7 @@ export function Conversation({
           onWorldUpdated={w => onWorldUpdated?.(w)}
           onRegenerateLast={retryLast}
           canRegenerate={!busy && canRetry && last?.role === 'assistant'}
-          disabled={busy || savingPaused}
+          disabled={busy || savingPaused || Boolean(pendingSave)}
         /> : <div className="bio-world-body">
           <div className="bio-world-head">
             <h2>{worldData.name}</h2>
