@@ -7,7 +7,7 @@ import { HISTORY_PAGE_SIZE, computeVisibleWindow, speakerFor } from './conversat
 export const MessageHistory = memo(function MessageHistory({
   messages, c, art, busy, onArt, onOpenAlbum, canBranch, onBranch, onRetry,
   scrollToEnd, replacing, voices, hitIndex, searchQuery, onRestore,
-  showThoughts, speechMode, scroller,
+  showThoughts, speechMode, scroller, settledIndex = -1,
 }) {
   const [visibleCount, setVisibleCount] = useState(HISTORY_PAGE_SIZE)
   const prevScrollHeight = useRef(null)
@@ -49,6 +49,7 @@ export const MessageHistory = memo(function MessageHistory({
           index={i}
           hit={i === hitIndex ? searchQuery : ''}
           interrupted={m.interrupted}
+          fromStream={i === settledIndex}
           text={m.content}
           user={m.role === 'user'}
           c={m.author ? speakerFor(c, m.author) : c}

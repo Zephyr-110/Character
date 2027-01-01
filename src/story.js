@@ -1,4 +1,5 @@
 import { post,streamText,storePicture } from './storage.js'
+import { saveServerArt } from './world-api.js'
 import { plainMessageText, previewMessageText } from './message-format.js'
 
 export const narrator={id:'narrator',name:'旁白'}
@@ -33,8 +34,8 @@ const parse=s=>{
   try {return JSON.parse(s.slice(s.indexOf('{'),s.lastIndexOf('}')+1))}
   catch {throw Error('模型返回的格式不完整，请重试。')}
 }
-const lines=(messages,name,options)=>messages.map(m=>{
-  const text=plainMessageText(m.content,options).trim()
+const lines=(messages,name,options={})=>messages.map(m=>{
+  const text=plainMessageText(m.content,{includeThoughts:false,...options}).trim()
   return text ? `${m.role==='user'?'用户':m.speaker || name}：${text}` : ''
 }).filter(Boolean).join('\n')
 const task=(provider,task,source,signal,update)=>{
@@ -89,7 +90,7 @@ export function rank(notes,query,scores,limit=5) {
 }
 
 export async function recall(story,messages,data,signal,warn) {
-  const query=messages.slice(-3).map(m=>previewMessageText(m.content)).join(' ').slice(-1000)
+  const query=messages.slice(-3).map(m=>previewMessageText(m.content,{includeThoughts:false})).join(' ').slice(-1000)
   const candidates=story.notes.filter(n=>!n.locked)
   const preselected=rank(candidates,query,undefined,64)
   let selected=preselected.slice(0,5)
@@ -109,12 +110,122 @@ export async function recall(story,messages,data,signal,warn) {
     .filter(Boolean).join('\n').slice(0,18000)
 }
 
-export async function direct(c,messages,context,data,signal) {
-  const source=`可供选择的群成员：${c.members.map(m=>m.name+'（'+m.subtitle+'）').join('、')}\n${context}\n${lines(messages.slice(-8),c.name).slice(-8000)}`
+export async function direct(c,messages,context,data,signal,maxSpeakers=2) {
+  const source=`可供选择的群成员：${c.members.map(m=>m.name+'（'+m.subtitle+'）').join('、')}\n最多选择 ${maxSpeakers} 位最适合接话的角色。\n${context}\n${lines(messages.slice(-8),c.name).slice(-8000)}`
   const result=parse(await task(data.provider,'director',source,signal))
-  const picks=Array.isArray(result.speakers) ? [...new Set(result.speakers)].map(n=>c.members.find(m=>m.name===n)).filter(Boolean).slice(0,2) : []
+  const limit=Math.max(1,Math.min(6,Number(maxSpeakers)||2))
+  const picks=Array.isArray(result.speakers) ? [...new Set(result.speakers)].map(n=>c.members.find(m=>m.name===n)).filter(Boolean).slice(0,limit) : []
   if (!picks.length) throw Error('没有选出发言者，请切回全员或点名。')
+  const turnTargets = {}
+  if (Array.isArray(result.turns)) {
+    for (const item of result.turns) {
+      if (item?.speaker && item?.target) turnTargets[item.speaker] = String(item.target).trim().slice(0, 30)
+    }
+  }
+  Object.defineProperty(picks, 'turnTargets', { value: turnTargets, enumerable: false })
   return picks
+}
+
+export async function ensembleReply(members, messages, context, data, signal, maxSpeakers = 2) {
+  const castText = members.map(m => `- ${m.name}（${m.subtitle || '角色'}）：${(m.persona || '').slice(0, 260)}`).join('\n')
+  const source = `在场人物：\n${castText}\n\n${context}\n\n【近期公开对话】\n${lines(messages.slice(-10), members[0]?.name || '').slice(-10000)}\n\n请只选最自然的 1 至 ${Math.max(1, Math.min(3, maxSpeakers))} 位在场人物发言，保持风格鲜明且彼此不同。`
+  const result = parse(await task(data.provider, 'ensemble', source, signal))
+  const turns = Array.isArray(result.turns) ? result.turns : []
+  const resolved = []
+  for (const t of turns.slice(0, Math.max(1, Math.min(4, maxSpeakers)))) {
+    const speaker = members.find(m => m.name === t?.speaker)
+    const content = short(t?.content, 4000)
+    if (speaker && content) resolved.push({ character: speaker, content })
+  }
+  if (!resolved.length) throw Error('同屏生成未能解析角色发言，已建议改用分角色模式。')
+  return resolved
+}
+
+export async function compressWorld(world, scene, range, messages, data, signal) {
+  const [from, to] = range
+  const charById = new Map((world.characters || []).map(c => [c.id, c]))
+  const knownRels = (world.relations || []).map(r => ({
+    pair: `${r.fromId === 'player' ? (data.nickname || '玩家') : (charById.get(r.fromId)?.name || r.fromId)}与${r.toId === 'player' ? (data.nickname || '玩家') : (charById.get(r.toId)?.name || r.toId)}`,
+    state: r.attitude,
+    affinity: r.affinity,
+  }))
+  const presentNames = (scene.presentIds || []).map(id => charById.get(id)?.name).filter(Boolean)
+  const sliceText = messages.slice(from, to).map(m => {
+    const text = plainMessageText(m.content, { includeThoughts: false }).trim()
+    if (!text) return ''
+    const who = m.role === 'user' ? (data.nickname || '玩家') : (m.speaker || charById.get(m.author)?.name || '角色')
+    const vis = Array.isArray(m.visibleTo) && m.visibleTo.length
+      ? `[在场:${m.visibleTo.map(id => charById.get(id)?.name || id).join('、')}]`
+      : ''
+    return `${who}${vis}：${text}`
+  }).filter(Boolean).join('\n')
+
+  const source = `场景：${scene.title}（当前在场：${presentNames.join('、') || '未知'}）\n上次摘要：${scene.summary || '无'}\n已知关系：${JSON.stringify(knownRels)}\n新片段（已去除私人心声）：\n${sliceText}`
+  const report = parse(await task(data.memoryProvider || data.provider, 'memory', source, signal))
+  const summary = short(report.summary, 1600)
+  if (!summary) throw Error('摘要为空，已保留之前的记忆。')
+
+  const ops = [
+    { op: 'update_scene', summary: '更新场景剧情摘要', data: { sceneId: scene.id, summary, summaryThrough: to } },
+  ]
+  const events = Array.isArray(report.events) ? report.events.slice(0, 8) : []
+  if (events.length) {
+    for (const ev of events) {
+      const content = short(ev?.content, 240)
+      if (!content) continue
+      const knowers = Array.isArray(ev.knowers) && ev.knowers.length
+        ? ev.knowers
+        : (presentNames.length ? presentNames : ['*'])
+      ops.push({
+        op: 'upsert_memory',
+        summary: `归档记忆：${content.slice(0, 20)}`,
+        data: {
+          scope: ev.scope || 'event',
+          origin: 'compressed',
+          content,
+          knowers,
+          beliefs: ev.beliefs && typeof ev.beliefs === 'object' ? ev.beliefs : {},
+          sourceSceneId: scene.id,
+          sourceSeq: to,
+        },
+      })
+    }
+  } else {
+    for (const fact of (Array.isArray(report.facts) ? report.facts.slice(0, 6) : [])) {
+      const content = short(fact, 240)
+      if (!content) continue
+      ops.push({
+        op: 'upsert_memory',
+        summary: `归档记忆：${content.slice(0, 20)}`,
+        data: {
+          scope: 'event',
+          origin: 'compressed',
+          content,
+          knowers: presentNames.length ? presentNames : ['*'],
+          sourceSceneId: scene.id,
+          sourceSeq: to,
+        },
+      })
+    }
+  }
+  for (const item of (Array.isArray(report.relations) ? report.relations.slice(0, 6) : [])) {
+    const pair = short(item?.pair, 65)
+    const state = short(item?.state, 160)
+    if (!pair || !state) continue
+    const parts = pair.split(/[与和、\-→]+/).map(s => s.trim()).filter(Boolean)
+    if (parts.length < 2) continue
+    ops.push({
+      op: 'upsert_relation',
+      summary: `更新关系：${pair}`,
+      data: {
+        from: parts[0],
+        to: parts[1],
+        attitude: state,
+        affinity: Math.round(Math.min(100, Math.max(0, Number(item.affinity ?? 50) || 50))),
+      },
+    })
+  }
+  return ops
 }
 export function narrate(c,messages,context,data,signal,update) {
   return task(data.provider,'narration',`${context}\n${lines(messages.slice(-10),c.name).slice(-12000)}`,signal,update)
@@ -134,7 +245,7 @@ export const refine=(data,prompt,signal)=>task(data.promptProvider||data.provide
 
 async function reference(src,signal) {
   if (src.startsWith('data:image/')) return src.split(',')[1]
-  if (!src.startsWith('/portraits/')) throw Error('参考图无效。')
+  if (!src.startsWith('/portraits/') && !src.startsWith('/api/art/')) throw Error('参考图无效。')
   const r=await fetch(src,{signal})
   if(!r.ok) throw Error('无法加载参考图。')
   const blob=await r.blob()
@@ -144,12 +255,24 @@ async function reference(src,signal) {
     reader.readAsDataURL(blob)
   })
 }
-export async function generate({data,thread,at,prompt,size='1536x1024',cast=[],extra},signal) {
+export async function generate({data,thread,worldId,sceneId,at,prompt,size='1536x1024',cast=[],extra},signal) {
   if(!data.imageProvider) throw Error('请先在个人设置中添加绘图接口。')
   const refs=await Promise.all([...cast.map(m=>m.image),...(extra?[extra]:[])].map(src=>reference(src,signal)))
   const direction=cast.length?`\n按参考图顺序保持这些角色的外观：${cast.map(m=>m.name).join('、')}。`:''
   const {image}=await post('image',{provider:data.imageProvider,prompt:prompt+direction,size,refs},signal)
   signal.throwIfAborted()
+  if (worldId) {
+    const saved = await saveServerArt({
+      worldId,
+      sceneId: sceneId || thread?.id || '',
+      ownerId: thread?.owner || worldId,
+      atSeq: at,
+      prompt,
+      size,
+      dataUrl: image,
+    })
+    return { ...saved, thread: sceneId || thread?.id || '' }
+  }
   const picture={id:crypto.randomUUID(),image,prompt,size,at,time:Date.now(),thread:thread.id,owner:thread.owner || thread.id}
   await storePicture(picture)
   return picture

@@ -91,7 +91,7 @@ test('regeneration cycles through bounded, flat versions without sending them to
   for (let i=1;i<=8;i++) answer=withAnswer(answer,'版本'+i,attribution)
   assert.equal(answer.versions.length,5)
   assert.ok(answer.versions.every(v=>!v.versions))
-  assert.deepEqual(historyFor([answer],16,true),[{role:'assistant',content:'版本8',speaker:'白知微'}])
+  assert.deepEqual(historyFor([answer],16,true),[{role:'assistant',content:'版本8',speaker:'白知微',author:'bai'}])
 })
 
 test('history returns message positions, not the final line, using literal case-insensitive text',()=>{

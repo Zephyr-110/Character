@@ -68,3 +68,47 @@ test('copy helpers support plain text and semantic format options', () => {
   assert.equal(copyMessageText(sample, { format: 'raw' }), sample)
   assert.equal(copyMessageText(sample, { format: 'raw', includeThoughts: false }), '*他看向窗外。*\n你好。')
 })
+
+test('streaming parser styles unclosed action/thought immediately and prevents hidden-thought leaks', () => {
+  assert.deepEqual(
+    parseMessage('*她轻轻抬眼', { streaming: true }),
+    [{ type: 'action', text: '她轻轻抬眼' }],
+  )
+  // Bare opening marker does not flash a stray `*` or `〔`
+  assert.deepEqual(parseMessage('*', { streaming: true }), [])
+  assert.deepEqual(parseMessage('〔', { streaming: true }), [])
+
+  // Unclosed thought stays hidden when showThoughts is false
+  assert.deepEqual(
+    visibleMessageParts('你好。〔其实我一直在等你', { showThoughts: false, streaming: true }),
+    [{ type: 'text', text: '你好。' }],
+  )
+  assert.deepEqual(
+    visibleMessageParts('〔其实我一直在等你', { showThoughts: false, streaming: true }),
+    [],
+  )
+  // Unclosed thought renders styled immediately when showThoughts is true
+  assert.deepEqual(
+    visibleMessageParts('你好。〔其实', { showThoughts: true, streaming: true }),
+    [{ type: 'text', text: '你好。' }, { type: 'thought', text: '其实' }],
+  )
+  // Completed paragraph followed by stray `*` in an earlier paragraph doesn't swallow later paragraphs
+  assert.deepEqual(
+    parseMessage('*未闭合\n\n下一段台词', { streaming: true }),
+    [{ type: 'text', text: '*未闭合\n\n下一段台词' }],
+  )
+  // Trailing bare newlines are held back during streaming until content follows,
+  // preventing phantom empty lines (especially before hidden thoughts).
+  assert.deepEqual(
+    visibleMessageParts('*抬眼*\n', { showThoughts: true, streaming: true }),
+    [{ type: 'action', text: '抬眼' }],
+  )
+  assert.deepEqual(
+    visibleMessageParts('你好。\n', { showThoughts: false, streaming: true }),
+    [{ type: 'text', text: '你好。' }],
+  )
+  assert.deepEqual(
+    visibleMessageParts('*抬眼*\n刚下播', { showThoughts: true, streaming: true }),
+    [{ type: 'action', text: '抬眼' }, { type: 'text', text: '\n刚下播' }],
+  )
+})

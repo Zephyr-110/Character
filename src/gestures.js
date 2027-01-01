@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { TOP_TABS } from './back-stack.js'
 
 export const EDGE_SWIPE_WIDTH = 36
@@ -32,6 +32,13 @@ export function shouldCommitTab(dx, velocity, width) {
   return Math.abs(dx) >= threshold || (Math.abs(dx) >= 24 && Math.sign(dx) * velocity >= 0.38)
 }
 
+export function sidebarSnapDuration(progress, nextOpen) {
+  const p = Math.max(0, Math.min(1, Number(progress) || 0))
+  const remaining = nextOpen ? 1 - p : p
+  if (remaining <= 0.01) return 0
+  return Math.round(Math.max(115, Math.min(240, 105 + remaining * 135)))
+}
+
 function insideHorizontalScroller(target, boundary) {
   for (let el = target; el && el !== boundary; el = el.parentElement) {
     if (el.matches?.('.hero, .filters, .targets, .studio-tools, .bag-tabs, input, textarea, select, [contenteditable="true"]')) {
@@ -50,6 +57,39 @@ const clamp = (v, min, max) => Math.max(min, Math.min(max, v))
 export function useMobileGestures({ appRef, mainRef, page, enabled, mobileOpen, setMobile, onSwitchTab }) {
   const stateRef = useRef({ page, enabled, mobileOpen, setMobile, onSwitchTab })
   stateRef.current = { page, enabled, mobileOpen, setMobile, onSwitchTab }
+  const pendingClearRef = useRef(null)
+
+  function clearDragStyles(root, view = mainRef.current?.firstElementChild) {
+    if (!root) return
+    const sidebar = root.querySelector('.sidebar')
+    const nav = root.querySelector('.bottom-nav')
+    root.classList.remove('dragging-menu', 'dragging-snap')
+    root.style.removeProperty('--drag-progress')
+    root.style.removeProperty('--snap-ms')
+    if (sidebar) {
+      sidebar.style.transform = ''
+      sidebar.style.transition = ''
+    }
+    if (view) {
+      view.style.transform = ''
+      view.style.transition = ''
+    }
+    if (nav) nav.style.removeProperty('--tab-drag')
+  }
+
+  // Synchronize drag-layer teardown with React's DOM commit of `.menu-open`
+  // so there is neither a 1-frame flicker nor a replay of CSS `drawer-in`.
+  useLayoutEffect(() => {
+    const root = appRef.current
+    if (!root) return
+    if (pendingClearRef.current === mobileOpen) {
+      pendingClearRef.current = null
+      clearDragStyles(root)
+    }
+    if (!mobileOpen) {
+      root.classList.remove('menu-settled')
+    }
+  }, [mobileOpen, appRef])
 
   useEffect(() => {
     const root = appRef.current
@@ -57,19 +97,14 @@ export function useMobileGestures({ appRef, mainRef, page, enabled, mobileOpen, 
     const narrow = () => matchMedia('(max-width: 780px)').matches
     const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
     let drag = null
+    let cancelPendingSnap = null
 
-    function clearInline(sidebar, view, nav) {
-      root.classList.remove('dragging-menu')
-      root.style.removeProperty('--drag-progress')
-      if (sidebar) {
-        sidebar.style.transform = ''
-        sidebar.style.transition = ''
+    function stopSnap() {
+      if (cancelPendingSnap) {
+        const fn = cancelPendingSnap
+        cancelPendingSnap = null
+        fn()
       }
-      if (view) {
-        view.style.transform = ''
-        view.style.transition = ''
-      }
-      if (nav) nav.style.removeProperty('--tab-drag')
     }
 
     function onStart(e) {
@@ -77,6 +112,11 @@ export function useMobileGestures({ appRef, mainRef, page, enabled, mobileOpen, 
       if (!ok || !narrow() || e.touches.length !== 1 || document.querySelector('dialog[open]')) {
         drag = null
         return
+      }
+      if (cancelPendingSnap) {
+        stopSnap()
+        pendingClearRef.current = null
+        clearDragStyles(root)
       }
       const touch = e.touches[0]
       const startX = touch.clientX
@@ -96,6 +136,7 @@ export function useMobileGestures({ appRef, mainRef, page, enabled, mobileOpen, 
         rejected: false,
         intent: null,
         sidebarW: 280,
+        progress: open ? 1 : 0,
       }
     }
 
@@ -121,6 +162,7 @@ export function useMobileGestures({ appRef, mainRef, page, enabled, mobileOpen, 
         drag.locked = true
         drag.intent = intent
         if (intent.kind === 'open-sidebar' || intent.kind === 'close-sidebar') {
+          root.classList.remove('dragging-snap')
           root.classList.add('dragging-menu')
           const sidebar = root.querySelector('.sidebar')
           drag.sidebarW = sidebar?.offsetWidth || Math.min(280, window.innerWidth * 0.85)
@@ -147,6 +189,7 @@ export function useMobileGestures({ appRef, mainRef, page, enabled, mobileOpen, 
         const progress = opening
           ? clamp(dx / drag.sidebarW, 0, 1)
           : clamp(1 + dx / drag.sidebarW, 0, 1)
+        drag.progress = progress
         root.style.setProperty('--drag-progress', progress.toFixed(3))
         if (sidebar) {
           sidebar.style.transform = `translate3d(${((progress - 1) * drag.sidebarW).toFixed(1)}px, 0, 0)`
@@ -178,39 +221,78 @@ export function useMobileGestures({ appRef, mainRef, page, enabled, mobileOpen, 
       const sidebar = root.querySelector('.sidebar')
       const view = mainRef.current?.firstElementChild
       const nav = root.querySelector('.bottom-nav')
-      const { setMobile: setMenu, onSwitchTab: switchTab } = stateRef.current
+      const { mobileOpen: wasOpen, setMobile: setMenu, onSwitchTab: switchTab } = stateRef.current
 
       if (current.intent.kind === 'open-sidebar' || current.intent.kind === 'close-sidebar') {
         const opening = current.intent.kind === 'open-sidebar'
         const commit = !cancelled && shouldCommitSidebar(dx, velocity, current.sidebarW, opening)
         const nextOpen = opening ? commit : !commit
-        if (sidebar && !reduced()) {
-          sidebar.style.transition = 'transform .24s cubic-bezier(.22, 1, .36, 1)'
+
+        const settle = () => {
+          if (nextOpen) {
+            // Suppress CSS `drawer-in` & backdrop `reveal` — the drawer is already open.
+            root.classList.add('menu-settled')
+          }
+          if (nextOpen !== wasOpen) {
+            pendingClearRef.current = nextOpen
+            setMenu(nextOpen)
+          } else {
+            clearDragStyles(root, view)
+          }
+        }
+
+        const ms = sidebar && !reduced() ? sidebarSnapDuration(current.progress, nextOpen) : 0
+        if (ms > 0 && sidebar) {
+          root.classList.add('dragging-snap')
+          root.style.setProperty('--snap-ms', `${ms}ms`)
+          sidebar.style.transition = `transform ${ms}ms cubic-bezier(.22, 1, .36, 1)`
           sidebar.style.transform = nextOpen ? 'translate3d(0, 0, 0)' : `translate3d(${-current.sidebarW}px, 0, 0)`
           root.style.setProperty('--drag-progress', nextOpen ? '1' : '0')
-          setTimeout(() => {
-            clearInline(sidebar, view, nav)
-            setMenu(nextOpen)
-          }, 230)
+
+          let done = false
+          let timer = 0
+          const cleanup = () => {
+            clearTimeout(timer)
+            sidebar.removeEventListener('transitionend', onEndSnap)
+            cancelPendingSnap = null
+          }
+          const finishSnap = () => {
+            if (done) return
+            done = true
+            cleanup()
+            settle()
+          }
+          const onEndSnap = ev => {
+            if (ev.target === sidebar && ev.propertyName === 'transform') finishSnap()
+          }
+          cancelPendingSnap = () => {
+            done = true
+            cleanup()
+          }
+          sidebar.addEventListener('transitionend', onEndSnap)
+          timer = setTimeout(finishSnap, ms + 45)
         } else {
-          clearInline(sidebar, view, nav)
-          setMenu(nextOpen)
+          settle()
         }
         return
       }
 
       if (nav) nav.style.removeProperty('--tab-drag')
       if (!cancelled && current.intent.kind === 'tab' && shouldCommitTab(dx, velocity, window.innerWidth)) {
-        clearInline(sidebar, view, nav)
+        clearDragStyles(root, view)
         switchTab(current.intent.target)
         return
       }
       if (view && !reduced()) {
         view.style.transition = 'transform .26s cubic-bezier(.22, 1.08, .36, 1)'
         view.style.transform = 'translate3d(0, 0, 0)'
-        setTimeout(() => clearInline(sidebar, view, nav), 260)
+        const timer = setTimeout(() => {
+          cancelPendingSnap = null
+          clearDragStyles(root, view)
+        }, 260)
+        cancelPendingSnap = () => clearTimeout(timer)
       } else {
-        clearInline(sidebar, view, nav)
+        clearDragStyles(root, view)
       }
     }
 
@@ -222,6 +304,7 @@ export function useMobileGestures({ appRef, mainRef, page, enabled, mobileOpen, 
     root.addEventListener('touchend', onEnd, { passive: true })
     root.addEventListener('touchcancel', onCancel, { passive: true })
     return () => {
+      stopSnap()
       root.removeEventListener('touchstart', onStart)
       root.removeEventListener('touchmove', onMove)
       root.removeEventListener('touchend', onEnd)

@@ -61,7 +61,7 @@ test('the next speaker gets attributed shared history and only their own persona
   assert.match(request.messages[0].content,/咖啡店/)
   assert.match(request.messages[0].content,/爱喝茶/)
   assert.ok(!JSON.stringify(request).includes('乐观'))
-  assert.equal(JSON.parse(request.messages[1].content)[1].speaker,'叶')
+  assert.match(request.messages[1].content, /叶：三点！/)
   assert.throws(()=>prepare({...input,group:{...input.group,members:['叶']}},relay))
   assert.throws(()=>prepare({...input,group:undefined},relay))
 })

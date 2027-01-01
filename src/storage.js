@@ -208,6 +208,20 @@ export function newThread(c) {
 }
 
 export function chatProfile(t, characters) {
+  if (Array.isArray(t.castPreview) && t.castPreview.length) {
+    const resolved = t.castPreview.map(m => {
+      const tpl = characters.find(c => c.id === m.templateId || c.id === m.id)
+      return tpl ? { ...tpl, ...m, image: m.image || tpl.image, position: m.position || tpl.position } : { tags: ['自由世界'], subtitle: '', ...m }
+    })
+    if (resolved.length === 1 && !t.group) return resolved[0]
+    return {
+      id: t.id,
+      name: t.title || t.group?.name || resolved[0]?.name || '世界',
+      members: resolved,
+      tags: ['群聊'],
+      subtitle: resolved.map(c => c.name).join('、'),
+    }
+  }
   if (!t.group) return characters.find(c => c.id === t.owner)
   const members = t.group.ids.map(id => characters.find(c => c.id === id)).filter(Boolean)
   return { id:t.id, name:t.group.name, members, tags:['群聊'], subtitle:members.map(c => c.name).join('、') }
@@ -230,12 +244,41 @@ export function historyFor(messages, memory, group, through=0) {
   const start = Math.max(0,messages.length-memory,Math.min(through,messages.length-1))
   const recent = messages.slice(start)
   if (!group && start>0) recent.unshift(messages[0])
-  return recent.map(({ role, content, speaker }) => ({ role, content, speaker }))
+  return recent.map(({ role, content, speaker, author, visibleTo }) => ({
+    role,
+    content,
+    ...(speaker ? { speaker } : {}),
+    ...(author ? { author } : {}),
+    ...(Array.isArray(visibleTo) ? { visibleTo } : {}),
+  }))
 }
 
-export async function requestChat({ character, nickname, provider, messages, memory, group, context, through }, signal, update) {
-  const { name, persona } = character
-  return streamText({character:{name,persona},nickname,provider,group,context,messages:historyFor(messages,memory,group,through)},signal,update)
+export async function requestChat({
+  character, nickname, provider, messages, memory, group, context, through,
+  world, playerProfile, clock, scene, characterConfig, sceneConfig,
+  worldMemories, relations, direction, tempDirection, turnTarget, availableCast,
+}, signal, update) {
+  const { id, name, persona, voiceSamples, activity } = character
+  return streamText({
+    character: { id, name, persona, ...(voiceSamples ? { voiceSamples } : {}), ...(activity ? { activity } : {}) },
+    nickname,
+    provider,
+    group,
+    context,
+    messages: historyFor(messages, memory, Boolean(group || scene?.multi), through),
+    ...(world ? { world } : {}),
+    ...(playerProfile ? { playerProfile } : {}),
+    ...(clock ? { clock } : {}),
+    ...(scene ? { scene } : {}),
+    ...(characterConfig ? { characterConfig } : {}),
+    ...(sceneConfig ? { sceneConfig } : {}),
+    ...(worldMemories ? { worldMemories } : {}),
+    ...(relations ? { relations } : {}),
+    ...(direction ? { direction } : {}),
+    ...(tempDirection ? { tempDirection } : {}),
+    ...(turnTarget ? { turnTarget } : {}),
+    ...(availableCast ? { availableCast } : {}),
+  }, signal, update)
 }
 
 export async function post(endpoint,payload,signal) {

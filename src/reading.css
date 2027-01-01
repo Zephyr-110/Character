@@ -128,7 +128,7 @@
 .novel .read-actions[aria-expanded=true] { background:var(--tint-panel); color:var(--mint) }
 .chat-main.novel .message .bubble,.reading-preview.novel p {
   font-family:var(--book-font); font-size:var(--reading-size); letter-spacing:.025em; line-height:1.95;
-  background:none; color:#e5e4e0; width:auto; padding:0; margin:0; border-radius:0; grid-column:1/-1; backdrop-filter:none;
+  background:none; color:#e5e4e0; width:auto; min-width:0; padding:0; margin:0; border-radius:0; grid-column:1/-1; backdrop-filter:none;
 }
 .chat-main.novel .message .bubble em,.reading-preview.novel p em,.chat-main.novel .narration .bubble { color:#b3b7c0; font-style:normal }
 .chat-main.novel .message-action,.reading-preview.novel .message-action { color:#aeb5c2; font-size:.92em; letter-spacing:.01em }

@@ -2,7 +2,8 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Heart, MessageCircle, ImagePlus, Trash2, X, Pencil, Plus, ShieldCheck, Network, Search, Copy, KeyRound, Users, Download, Upload, Lock, Monitor, UserPlus, Eye, EyeOff, ClipboardPaste, RefreshCw, Zap } from 'lucide-react'
 import { categories, roster } from './characters'
 import { IconBtn, Portrait } from './discover'
-import { avatarFrom, blankCharacter, albumCount, chatProfile, preview, exportLocalBackup, importLocalBackup } from './storage'
+import { avatarFrom, blankCharacter, albumCount, chatProfile, preview } from './storage'
+import { exportServerBackup, importServerBackup, formatBytes } from './world-api'
 import { api, signOut, reauthenticate } from './session'
 import { parseMessage } from './message-format.js'
 import { normalizeRelay, relayEndpoint, sanitizeApiKey } from '../relay.mjs'
@@ -49,7 +50,7 @@ export function Dialog({ title, close, children, dirty=false, origin, className=
   </dialog>
 }
 
-export function RolePreview({ c, origin, returning, favorite, favorites, openChat, close }) {
+export function RolePreview({ c, origin, returning, favorite, favorites, openChat, onImportToWorld, hasWorlds, close }) {
   const liked = favorites.includes(c.id)
   return <Dialog title="角色预览" close={close} origin={origin}>
     <div className="role-preview">
@@ -65,6 +66,9 @@ export function RolePreview({ c, origin, returning, favorite, favorites, openCha
         <button className="secondary" aria-pressed={liked} onClick={() => favorite(c.id)}>
           <Heart size={17} fill={liked ? 'currentColor' : 'none'}/>{liked ? '已收藏' : '收藏'}
         </button>
+        {hasWorlds && onImportToWorld && <button className="secondary" onClick={() => onImportToWorld(c)}>
+          <UserPlus size={16}/>导入到已有世界
+        </button>}
         <button className="primary" onClick={() => openChat(c)}><MessageCircle size={17}/>{returning ? '继续聊天' : '开始聊天'}</button>
       </div>
     </div>
@@ -835,7 +839,7 @@ function AccountCard({ user, openSecurity, openAdmin }) {
   </div>
 }
 
-export function SettingsDialog({ data, models, currentModel, close, submit, setModels, user, onImportBackup }) {
+export function SettingsDialog({ data, models, currentModel, close, submit, setModels, user, onImportBackup, storageInfo, legacyInfo, onMigrateLegacy }) {
   const validModel = (id, purpose) => models.some(m => m.id === id && m.purpose === purpose) ? id : ''
   const [nickname, setName] = useState(data.nickname)
   const [provider, setProvider] = useState(currentModel?.id || '')
@@ -871,16 +875,16 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
   async function handleExport() {
     setBackupBusy(true); setBackupMsg({ type: '', text: '' })
     try {
-      const bundle = await exportLocalBackup()
+      const bundle = await exportServerBackup()
       const stamp = new Date().toISOString().slice(0, 10)
       const link = document.createElement('a')
-      link.download = `Echo-备份-${user.username}-${stamp}.json`
+      link.download = `Echo-世界备份-${user.username}-${stamp}.json`
       link.href = URL.createObjectURL(new Blob([JSON.stringify(bundle)], { type: 'application/json' }))
       link.click()
       setTimeout(() => URL.revokeObjectURL(link.href), 10000)
-      setBackupMsg({ type: 'ok', text: `已导出 ${bundle.state.threads.length} 段对话、${bundle.state.custom.length} 个自建角色和 ${bundle.art.length} 张相册图片。` })
-    } catch {
-      setBackupMsg({ type: 'error', text: '导出失败，请重试。' })
+      setBackupMsg({ type: 'ok', text: `已导出 ${bundle.worlds?.length || 0} 个世界、${bundle.templates?.length || 0} 个自建角色和 ${bundle.art?.length || 0} 张相册图片。` })
+    } catch (err) {
+      setBackupMsg({ type: 'error', text: err.message || '导出失败，请重试。' })
     } finally { setBackupBusy(false) }
   }
 
@@ -888,29 +892,31 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    if (!window.confirm('从备份恢复将覆盖当前账号在此浏览器中的本地对话、自建角色和相册，确定继续吗？')) return
+    if (!window.confirm('从备份恢复将导入或覆盖当前账号的服务端世界、自建角色和相册（支持新版世界备份及旧版 v1 备份），确定继续吗？')) return
     setBackupBusy(true); setBackupMsg({ type: '', text: '' })
     try {
       const text = await file.text()
-      const restored = await importLocalBackup(JSON.parse(text), models)
-      onImportBackup?.(restored)
+      const res = await importServerBackup(JSON.parse(text))
+      const snap = res.snapshot
+      onImportBackup?.(snap)
+      const p = snap?.prefs || {}
       const nextPrefs = {
-        memoryProvider: restored.memoryProvider || '',
-        promptProvider: restored.promptProvider || '',
-        imageProvider: restored.imageProvider || '',
-        vectorProvider: restored.vectorProvider || '',
-        autoMemory: !!restored.autoMemory,
-        autoArt: !!restored.imageProvider && !!restored.autoArt,
-        artStyle: restored.artStyle || '日系动画，细腻光影，电影感构图',
-        threshold: restored.threshold || 24,
+        memoryProvider: validModel(p.memoryProvider, 'text'),
+        promptProvider: validModel(p.promptProvider, 'text'),
+        imageProvider: validModel(p.imageProvider, 'image'),
+        vectorProvider: validModel(p.vectorProvider, 'vector'),
+        autoMemory: !!p.autoMemory,
+        autoArt: !!validModel(p.imageProvider, 'image') && !!p.autoArt,
+        artStyle: p.artStyle || '日系动画，细腻光影，电影感构图',
+        threshold: p.threshold || 24,
       }
-      const nextProvider = restored.provider || ''
-      setName(restored.nickname)
+      const nextProvider = validModel(p.provider, 'text')
+      setName(p.nickname || data.nickname)
       setProvider(nextProvider)
-      setMemory(restored.memory || 16)
+      setMemory(p.memory || 16)
       setPrefs(nextPrefs)
       setOriginal({ prefs: nextPrefs, provider: nextProvider })
-      setBackupMsg({ type: 'ok', text: `恢复完成：已载入 ${restored.threads.length} 段对话与 ${restored.custom.length} 个自建角色（备份不含 API 密钥，如切换了账号请核对上方模型选择）。` })
+      setBackupMsg({ type: 'ok', text: `恢复完成：当前账号已载入 ${snap?.worlds?.length || 0} 个世界与 ${snap?.templates?.length || 0} 个自建角色。` })
     } catch (err) {
       setBackupMsg({ type: 'error', text: err.message || '导入失败，请确认备份文件有效。' })
     } finally { setBackupBusy(false) }
@@ -979,11 +985,24 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
       <label className="toggle"><input type="checkbox" disabled={!prefs.imageProvider} checked={!!prefs.imageProvider && prefs.autoArt} onChange={e=>pref('autoArt',e.target.checked)}/>检测到转场时自动绘图（每轮至多一张）</label>
     </details>
     <details className="pref-section">
-      <summary><span>本地数据备份</span><small>导出或恢复当前账号记录</small><ChevronDown size={16}/></summary>
-      <p className="tip">对话、自建角色、世界存档与相册保存在当前浏览器的独立本地库中。清理浏览器缓存前可随时导出 JSON 备份。</p>
+      <summary><span>服务端同步与数据备份</span><small>{storageInfo ? `已用 ${formatBytes(storageInfo.usage?.textBytes)} · ${storageInfo.usage?.artCount || 0} 图` : '跨设备自动同步'}</small><ChevronDown size={16}/></summary>
+      <p className="tip">世界、对话、记忆、关系、回灯岛与相册已统一保存在服务器 SQLite（按账号严格隔离），手机与电脑登录同一账号自动同步。</p>
+      {storageInfo && <p className="tip">
+        文本存储：{formatBytes(storageInfo.usage?.textBytes)}{storageInfo.quotas?.textBytes ? ` / ${formatBytes(storageInfo.quotas.textBytes)}` : '（不限）'}
+        {' · '}相册图片：{storageInfo.usage?.artCount || 0} 张{storageInfo.quotas?.artLimit ? ` / ${storageInfo.quotas.artLimit} 张` : '（不限）'}
+      </p>}
       <div className="backup-actions">
-        <button type="button" className="secondary" disabled={backupBusy} onClick={handleExport}><Download size={15}/>导出备份</button>
-        <button type="button" className="secondary" disabled={backupBusy} onClick={() => importInputRef.current?.click()}><Upload size={15}/>导入恢复</button>
+        <button type="button" className="secondary" disabled={backupBusy} onClick={handleExport}><Download size={15}/>导出完整备份</button>
+        <button type="button" className="secondary" disabled={backupBusy} onClick={() => importInputRef.current?.click()}><Upload size={15}/>导入备份恢复</button>
+        {legacyInfo && onMigrateLegacy && <button type="button" className="secondary" disabled={backupBusy} onClick={async () => {
+          setBackupBusy(true); setBackupMsg({ type: '', text: '' })
+          try {
+            const msg = await onMigrateLegacy()
+            setBackupMsg({ type: 'ok', text: msg || '本机旧版记录已同步到服务器。' })
+          } catch (err) {
+            setBackupMsg({ type: 'error', text: err.message || '迁移失败。' })
+          } finally { setBackupBusy(false) }
+        }}><RefreshCw size={15}/>同步本机旧记录</button>}
         <input ref={importInputRef} type="file" hidden accept="application/json,.json" disabled={backupBusy} onChange={handleImport}/>
       </div>
       {backupMsg.text && <p className={backupMsg.type === 'error' ? 'error' : 'ok-note'} role={backupMsg.type === 'error' ? 'alert' : 'status'}>{backupMsg.text}</p>}

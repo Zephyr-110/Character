@@ -239,7 +239,10 @@ dialog[data-leaving]::backdrop { animation:dim-out .16s ease-out forwards }
 .suggestions button:nth-child(4) { animation-delay:80ms }
 .chat-main .jump-latest { z-index:2; backdrop-filter:blur(12px); color:var(--mint); background:#242739f5; border-color:var(--tint-line); box-shadow:0 6px 22px #08081950 }
 .composer .inspire { flex:none; height:36px; color:var(--mint); border-radius:15px; background:var(--tint-wash); padding:0 10px; font-size:13px; gap:4px; animation:rise .2s var(--ease-out) }
-.message:not(:has(~ .message),.pending) .bubble { animation:rise .21s var(--ease-out) }
+.chat-main:not(.novel) .message.pending:not(.from-me) .bubble {
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--mint) 30%,#ffffff14),0 6px 22px #080b2333;
+}
+.message:not(:has(~ .message),.pending,.from-stream) .bubble { animation:rise .21s var(--ease-out) }
 @media(min-width:781px) and (max-height:790px) {
   .browse { --bar-height:78px }
   .hero { height:clamp(253px,36vh,283px) }

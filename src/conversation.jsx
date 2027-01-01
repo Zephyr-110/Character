@@ -6,15 +6,31 @@ import { recipients, withAnswer, previousAnswer, messageHits } from './interacti
 import { Appearance } from './appearance'
 import { readingSettings, readingStyle, samplePortrait, visibleScenery } from './reading.js'
 import { SceneryLayer } from './scenery.jsx'
-import { ArrowDown, ArrowUp, ArrowLeft, Palette, MessageCirclePlus, PanelRight, Pencil, Brain, Images, WandSparkles, BookOpen, Play, Scan, Trash2, X, Sparkles, CircleHelp } from 'lucide-react'
+import {
+  ArrowDown, ArrowUp, ArrowLeft, Palette, MessageCirclePlus, PanelRight, Pencil, Brain, Images,
+  WandSparkles, BookOpen, Play, Scan, Trash2, X, Sparkles, CircleHelp, Clock3, SlidersHorizontal,
+  Undo2, UsersRound, MapPin, Crown, Earth, Zap, RefreshCw,
+} from 'lucide-react'
 import { Portrait, HeartBtn, IconBtn, ScenarioCard } from './discover'
 import { openingReplies, scenarioForRole } from './scenarios'
 import { requestChat, pictures, updateAlbum } from './storage'
 import { ArtStudio, Journal } from './studio'
-import { narrator, storyOf, direct, recall, narrate, compress, compressionRange, generate, changeOfScene, scenePrompt } from './story'
+import {
+  narrator, storyOf, direct, recall, narrate, compress, compressWorld, ensembleReply,
+  compressionRange, generate, changeOfScene, scenePrompt,
+} from './story'
+import {
+  applyServerWorldOps, commitServerTurn, undoServerTurn, replaceServerLast,
+  restoreServerVersion, listServerArt,
+} from './world-api'
+import { extractStateDirective, hasEpistemicDivergence } from '../epistemic.mjs'
+import { baselineTurnMinutes } from '../world-clock.mjs'
+import { ConfigMenuDialog, WorldClockDialog, WorldStudioDialog } from './world-dialogs'
+import { DirectorPanel } from './director-panel'
 import { Message } from './conversation/Message'
 import { MessageHistory } from './conversation/MessageHistory'
 import { Composer } from './conversation/Composer'
+import { createStreamPacer } from './conversation/stream-pacer.js'
 import { speakerFor } from './conversation/conversation-utils.js'
 
 function FormatGuideDialog({ close, openAppearance }) {
@@ -22,7 +38,7 @@ function FormatGuideDialog({ close, openAppearance }) {
     <ul className="format-guide-list">
       <li><strong>普通文字</strong><span>台词（角色实际说出的话）</span></li>
       <li><code>*文字*</code><span>动作（身体动作、神态与短促反应）</span></li>
-      <li><code>〔文字〕</code><span>角色心声（内心想法，可在聊天外观中隐藏）</span></li>
+      <li><code>〔文字〕</code><span>角色心声（内心想法，已做严格认知隔离，角色绝无法偷听）</span></li>
     </ul>
     <p className="tip">发送消息或编辑开场白时都可以使用这些轻量标记，不会启用其他 Markdown 语法。</p>
     <div className="actions">
@@ -32,10 +48,111 @@ function FormatGuideDialog({ close, openAppearance }) {
   </Dialog>
 }
 
-export function Conversation({ thread, c, data, currentModel, update, favorite, modal, back, newChat, branch, models, drafts, startScenario, saveReading, previewOnly, searchQuery, clearSearch, savingPaused, world }) {
+function mergeDeltaPermissions(rawDelta, sceneSettings) {
+  if (!rawDelta || typeof rawDelta !== 'object') return null
+  const out = {}
+  const solo = Boolean(sceneSettings?.soloMode)
+  if (sceneSettings?.autoAdvance) {
+    if (typeof rawDelta.setTime === 'string' && rawDelta.setTime.trim()) out.setTime = rawDelta.setTime.trim()
+    else if (Number.isFinite(Number(rawDelta.timeDeltaMin)) && Number(rawDelta.timeDeltaMin) !== 0) {
+      out.timeDeltaMin = Number(rawDelta.timeDeltaMin)
+    }
+  }
+  if (sceneSettings?.allowEntryLeave && !solo) {
+    if (Array.isArray(rawDelta.enter) && rawDelta.enter.length) out.enter = rawDelta.enter
+    if (Array.isArray(rawDelta.leave) && rawDelta.leave.length) out.leave = rawDelta.leave
+  }
+  if (sceneSettings?.allowNpcSpawn && !solo && rawDelta.spawnNpc?.name) {
+    out.spawnNpc = rawDelta.spawnNpc
+  }
+  return Object.keys(out).length ? out : null
+}
+
+function compactClockLabel(clock) {
+  if (!clock) return ''
+  const hh = String(clock.hour ?? 0).padStart(2, '0')
+  const mm = String(clock.minute ?? 0).padStart(2, '0')
+  const wd = clock.label?.match(/周[日一二三四五六]/)?.[0] || ''
+  return `${clock.month}/${clock.day} ${wd} ${hh}:${mm}`.trim()
+}
+
+export function Conversation({
+  // Legacy / Huideng Island props
+  thread: legacyThread, c: legacyC, world, update: legacyUpdate, branch,
+  // Unified World props
+  worldData, activeSceneId, onSwitchScene, onWorldUpdated, onEnsureWorldPersisted,
+  onDeleteWorld, onRefreshWorld, libraryCharacters = [],
+  // Shared props
+  data, currentModel, favorite, modal, back, newChat, models, drafts, startScenario,
+  saveReading, previewOnly: legacyPreviewOnly, searchQuery, clearSearch, savingPaused,
+}) {
+  const isUnified = Boolean(worldData)
+  const previewOnly = isUnified ? Boolean(worldData.previewOnly) : Boolean(legacyPreviewOnly)
+
+  const activeScene = useMemo(() => {
+    if (!isUnified) return null
+    return worldData.scenes.find(s => s.id === (activeSceneId || worldData.activeSceneId)) || worldData.scenes[0] || null
+  }, [isUnified, worldData, activeSceneId])
+
+  const presentChars = useMemo(() => {
+    if (!isUnified || !activeScene) return []
+    const byId = new Map(worldData.characters.map(ch => [ch.id, ch]))
+    const list = (activeScene.presentIds || []).map(id => byId.get(id)).filter(Boolean)
+    return list.length ? list : worldData.characters.slice(0, 1)
+  }, [isUnified, worldData, activeScene])
+
+  const [optimisticMsgs, setOptimisticMsgs] = useState(null)
+  useEffect(() => {
+    if (!stream.current) setOptimisticMsgs(null)
+  }, [worldData?.id, activeScene?.id])
+
+  const unifiedProfile = useMemo(() => {
+    if (!isUnified || !activeScene) return null
+    if (presentChars.length > 1) {
+      return {
+        id: activeScene.id,
+        name: activeScene.title || worldData.name,
+        members: presentChars,
+        tags: [worldData.genre || '多人场景'],
+        subtitle: presentChars.map(m => m.name).join('、'),
+      }
+    }
+    const solo = presentChars[0] || { id: 'solo', name: worldData.name, subtitle: '', image: '/portraits/mio.webp', persona: '' }
+    return { ...solo, tags: solo.tags || [worldData.genre || '自由世界'] }
+  }, [isUnified, worldData, activeScene, presentChars])
+
+  const unifiedThread = useMemo(() => {
+    if (!isUnified || !activeScene) return null
+    const msgs = optimisticMsgs ?? (worldData.messagesByScene?.[activeScene.id] || [])
+    const multi = presentChars.length > 1
+    return {
+      id: activeScene.id,
+      owner: !multi ? presentChars[0]?.id : undefined,
+      title: activeScene.title || worldData.name,
+      messages: msgs,
+      wallpaper: activeScene.wallpaperId || '',
+      branch: activeScene.legacyBranch || '',
+      group: multi ? {
+        name: activeScene.title || worldData.name,
+        scene: activeScene.description || worldData.premise || '',
+        ids: presentChars.map(m => m.id),
+      } : null,
+      story: {
+        world: worldData.premise || '',
+        scene: activeScene.description || '',
+        summary: activeScene.summary || '',
+        through: activeScene.summaryThrough || 0,
+        notes: [],
+        relations: [],
+      },
+    }
+  }, [isUnified, worldData, activeScene, optimisticMsgs, presentChars])
+
+  const thread = isUnified ? unifiedThread : legacyThread
+  const c = isUnified ? unifiedProfile : legacyC
+
   const reading = useMemo(() => readingSettings(data.reading), [data.reading])
   const [colors, setColors] = useState({})
-  // Read only portraits already displayed by the page; no new image requests.
   const portraitLoaded = useCallback((id, image) => {
     const accent = samplePortrait(image)
     setColors(old => old[id] === accent ? old : { ...old, [id]: accent })
@@ -43,10 +160,14 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
   const portraitColor = colors[c.members ? c.members[0]?.id : c.id]
   const voices = useMemo(() => c.members && reading.theme === 'avatar' ? colors : undefined, [c.members, reading.theme, colors])
   const style = readingStyle(reading, portraitColor)
+
   const [live, setLive] = useState(null)
+  const [settledIndex, setSettledIndex] = useState(-1)
   const [replySlot, setReplySlot] = useState(null)
   const [error, setError] = useState('')
+  const [conflictNotice, setConflictNotice] = useState(false)
   const [info, setInfo] = useState(false)
+  const [drawerTab, setDrawerTab] = useState('info') // 'info' | 'god'
   const [target, setTarget] = useState(drafts.get(thread.id)?.target || '')
   const drawer = useDrawer(info, '(max-width:1080px)', () => setInfo(false))
   useBackOverlay(info, () => setInfo(false))
@@ -54,20 +175,47 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
   const [art, setArt] = useState([])
   const [immersive, immerse] = useState(false)
   const [notice, warn] = useState('')
-  const [smart, smartMode] = useState(!!drafts.get(thread.id)?.smart)
+  const [speechOverride, setSpeechOverride] = useState('') // '' (follow scene) | 'smart' | 'all' | 'ensemble'
   const [progress, step] = useState('')
+  const [restoredDraft, setRestoredDraft] = useState(null)
+
+  const effectiveSpeechMode = isUnified
+    ? (speechOverride || activeScene?.settings?.speechMode || 'smart')
+    : (drafts.get(thread.id)?.smart ? 'smart' : 'all')
+  const smart = effectiveSpeechMode === 'smart' || effectiveSpeechMode === 'ensemble'
 
   useEffect(() => {
     if (world) return
     let cancelled = false
-    pictures('thread', thread.id).then(rows => {
-      if (!cancelled && rows.length) setArt(rows.sort((a, b) => a.time - b.time))
-    }).catch(() => { if (!cancelled) warn('无法打开相册。') })
+    if (isUnified) {
+      if (worldData.previewOnly) { setArt([]); return }
+      listServerArt({ sceneId: activeScene.id }).then(rows => {
+        if (!cancelled) setArt(rows.sort((a, b) => a.time - b.time))
+      }).catch(() => { if (!cancelled) setArt([]) })
+    } else {
+      pictures('thread', thread.id).then(rows => {
+        if (!cancelled && rows.length) setArt(rows.sort((a, b) => a.time - b.time))
+      }).catch(() => { if (!cancelled) warn('无法打开相册。') })
+    }
     return () => { cancelled = true }
-  }, [thread.id, world])
+  }, [thread.id, world, isUnified, worldData?.previewOnly, activeScene?.id])
+
+  const update = useCallback((nextMessages, fields = {}) => {
+    if (!isUnified) {
+      legacyUpdate?.(nextMessages, fields)
+      return
+    }
+    if (nextMessages !== null && nextMessages !== undefined) setOptimisticMsgs(nextMessages)
+    if (fields && 'wallpaper' in fields && !worldData.previewOnly) {
+      applyServerWorldOps(worldData.id, [{
+        op: 'update_scene',
+        summary: '更新聊天背景',
+        data: { sceneId: activeScene.id, wallpaperId: fields.wallpaper || '' },
+      }]).then(res => onWorldUpdated?.(res.world)).catch(err => warn(err.message))
+    }
+  }, [isUnified, legacyUpdate, worldData?.id, worldData?.previewOnly, activeScene?.id, onWorldUpdated])
 
   function onArtChange(picture, removed) {
-    if (previewOnly && !removed) update(null)
     setArt(rows => updateAlbum(rows, picture, removed))
   }
 
@@ -77,9 +225,14 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
     return pic && { '--wall': `url(${pic.image})` }
   }, [art, thread.wallpaper])
 
-  // Leave the underlying journal / art draft mounted while choosing a model.
   const settings = () => modal({ kind: 'settings' })
-  const studioProps = { data, c, thread, update, models, settings, close: () => show(null) }
+  const studioProps = {
+    data, c, thread, update, models, settings,
+    worldId: isUnified && !worldData.previewOnly ? worldData.id : undefined,
+    sceneId: isUnified ? activeScene?.id : undefined,
+    close: () => show(null),
+  }
+
   const stream = useRef(null)
   useEffect(() => { if (savingPaused) stream.current?.abort() }, [savingPaused])
   const scroller = useRef(null)
@@ -88,7 +241,6 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
   const readingAnchor = useRef(null)
 
   function applyReading(next) {
-    // Keep the first visible passage in view when reflowing an older chapter.
     const el = scroller.current
     if (!follow.current && el.scrollTop > 0) {
       const top = el.getBoundingClientRect().top
@@ -117,8 +269,12 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
   const { messages, group } = thread
   const members = c.members || []
   const member = id => speakerFor(c, id)
-  const editGroup = () => { setInfo(false); modal({ kind: 'group', id: thread.id, group }) }
-  const invalidGroup = group && (members.length < 2 || new Set(members.map(m => m.name)).size !== members.length)
+  const editGroup = () => {
+    if (isUnified) { show({ kind: 'worldStudio', tab: 'cast' }); return }
+    setInfo(false)
+    modal({ kind: 'group', id: thread.id, group })
+  }
+  const invalidGroup = !isUnified && group && (members.length < 2 || new Set(members.map(m => m.name)).size !== members.length)
   const selected = target
   const continuation = recipients(members, '', selected, smart)
   const retryPlan = useRef(null)
@@ -147,7 +303,7 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
 
   const busy = live !== null || !!progress
   const first = messages.length === 1
-  const script = !world && !group && scenarioForRole(c.id)
+  const script = !world && !group && scenarioForRole(c.templateId || c.id)
   const last = messages.at(-1)
   const resume = last?.interrupted && last.author !== narrator.id && (!group || (member(last.author) && (!selected || selected === last.author)))
   const suggestions = resume ? [(group ? `@${member(last.author).name} ` : '') + '请接着刚才的话说。']
@@ -161,56 +317,352 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
   }, [])
 
   useLayoutEffect(() => {
-    // A fresh script starts with several lines. Let readers see the setup first.
     if (messages.at(-1)?.opening && !live && !progress && !error) return
     scrollToEnd()
   }, [live, messages, error, progress, art, scrollToEnd])
+
+  function buildCharRelations(worldObj, character) {
+    const byId = new Map(worldObj.characters.map(ch => [ch.id, ch]))
+    const nameOf = id => id === 'player' ? (data.nickname || '玩家') : (byId.get(id)?.name || id)
+    return (worldObj.relations || [])
+      .filter(r => r.fromId === character.id || r.toId === character.id)
+      .map(r => ({
+        fromName: nameOf(r.fromId),
+        toName: nameOf(r.toId),
+        label: r.label,
+        attitude: r.attitude,
+        affinity: r.affinity,
+      }))
+  }
 
   function send(text, retry = false) {
     if (savingPaused || stream.current || invalidGroup || (!retry && !text.trim())) return
     if (!currentModel) { modal({ kind: 'settings' }); return }
     const replace = retry && last?.role === 'assistant'
-    const next = retry ? (replace ? messages.slice(0, -1) : messages) :
-      [...messages, { role: 'user', content: text.trim(), ...(group && selected ? { target: selected } : {}) }]
+    const visibleIds = isUnified ? presentChars.map(m => m.id) : undefined
+    const next = retry ? (replace ? messages.slice(0, -1) : messages) : [
+      ...messages,
+      {
+        role: 'user',
+        content: text.trim(),
+        ...(visibleIds ? { visibleTo: visibleIds } : {}),
+        ...(group && selected ? { target: selected } : {}),
+      },
+    ]
     const plan = group && !replace ? recipients(members, next.at(-1).content,
       retry ? last.target : selected, retry ? last.smart : smart) : null
     if (plan?.blocked) { warn('原来的发言人已变化，请重新点名发送。'); return }
     const queue = !group ? [c] : replace ? [member(last.author)].filter(Boolean) : plan.queue
     if (!queue.length) return
     if (!retry) {
+      setSettledIndex(-1)
       if (plan?.choose) next.at(-1).smart = true
       update(next)
     }
-    run(next, queue, replace, plan?.choose)
+    if (isUnified) runUnified(next, queue, replace, plan?.choose, retry ? null : text.trim())
+    else runLegacy(next, queue, replace, plan?.choose)
     return true
   }
 
-  async function run(history, queue, replacing = false, choose = false) {
+  async function runUnified(history, queue, replacing = false, choose = false, userText = null) {
+    if (savingPaused || stream.current) return
+    if (!currentModel) { modal({ kind: 'settings' }); return }
+    const ctl = new AbortController()
+    stream.current = ctl
+    if (searchQuery) clearSearch()
+    follow.current = true
+    setError(''); warn(''); setConflictNotice(false); setSettledIndex(-1)
+
+    let currentWorld = worldData
+    let currentScene = activeScene
+    let activePacer = null
+    let next = history
+    let index = 0
+    let answer = ''
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+    const committedReplies = []
+    let mergedDelta = {}
+
+    const mergeDelta = delta => {
+      if (!delta) return
+      if (delta.setTime) mergedDelta.setTime = delta.setTime
+      else if (delta.timeDeltaMin) mergedDelta.timeDeltaMin = (mergedDelta.timeDeltaMin || 0) + delta.timeDeltaMin
+      if (delta.enter?.length) mergedDelta.enter = [...new Set([...(mergedDelta.enter || []), ...delta.enter])]
+      if (delta.leave?.length) mergedDelta.leave = [...new Set([...(mergedDelta.leave || []), ...delta.leave])]
+      if (delta.spawnNpc) mergedDelta.spawnNpc = delta.spawnNpc
+    }
+
+    try {
+      // Materialize preview-only world in SQLite on first real sent message
+      if (currentWorld.previewOnly && onEnsureWorldPersisted) {
+        step('正在建立独立世界…')
+        const persisted = await onEnsureWorldPersisted(currentWorld)
+        ctl.signal.throwIfAborted()
+        currentWorld = persisted
+        currentScene = persisted.scenes.find(s => s.id === persisted.activeSceneId) || persisted.scenes[0]
+        // Map queue characters to persisted world IDs by name/template
+        queue = queue.map(ch => ch === narrator ? narrator
+          : (persisted.characters.find(p => p.name === ch.name || p.templateId === ch.templateId) || ch))
+      }
+
+      const sceneCfg = currentScene.settings || {}
+      const presentNow = currentScene.presentIds
+        .map(id => currentWorld.characters.find(ch => ch.id === id))
+        .filter(Boolean)
+      const effectivePresent = presentNow.length ? presentNow : currentWorld.characters.slice(0, 1)
+      const presentIds = effectivePresent.map(ch => ch.id)
+      const availableCast = currentWorld.characters
+        .filter(ch => !presentIds.includes(ch.id))
+        .map(ch => ch.name)
+
+      // Auto memory compression (epistemic-aware)
+      const range = compressionRange({ through: currentScene.summaryThrough || 0 }, history, data)
+      if (range && !replacing) {
+        step('正在整理长期记忆…')
+        try {
+          const ops = await compressWorld(currentWorld, currentScene, range, history, data, ctl.signal)
+          ctl.signal.throwIfAborted()
+          const res = await applyServerWorldOps(currentWorld.id, ops, currentWorld.revision)
+          currentWorld = res.world
+          currentScene = currentWorld.scenes.find(s => s.id === currentScene.id) || currentScene
+          onWorldUpdated?.(currentWorld)
+        } catch (e) {
+          if (ctl.signal.aborted) throw e
+          warn('自动记忆归档失败，已保留原文。' + e.message)
+        }
+      }
+
+      const summaryCtx = currentScene.summary ? `前情提要：${currentScene.summary}` : ''
+      const sharedCtx = [currentWorld.premise && `世界背景：${currentWorld.premise}`, currentScene.description && `当前场景：${currentScene.description}`, summaryCtx].filter(Boolean).join('\n')
+
+      // Hybrid group scheduler:
+      // Use 1-call ensemble ONLY when user/scene wants 'ensemble' AND zero epistemic divergence exists!
+      const isNarratorOnly = queue.length === 1 && queue[0] === narrator
+      const canTryEnsemble = !replacing && !isNarratorOnly && choose && effectivePresent.length > 1
+        && effectiveSpeechMode === 'ensemble'
+        && !hasEpistemicDivergence(presentIds, next.slice(-12), currentWorld.memories)
+
+      if (canTryEnsemble) {
+        step('正在生成多人同屏互动…')
+        try {
+          const turns = await ensembleReply(effectivePresent, next, sharedCtx, data, ctl.signal, sceneCfg.maxSpeakers || 2)
+          ctl.signal.throwIfAborted()
+          for (const turn of turns) {
+            const { cleanText, stateDelta } = extractStateDirective(turn.content)
+            mergeDelta(mergeDeltaPermissions(stateDelta, sceneCfg))
+            const attribution = { author: turn.character.id, speaker: turn.character.name, visibleTo: presentIds }
+            committedReplies.push({ ...attribution, content: cleanText })
+            next = [...next, withAnswer(null, cleanText, attribution, false)]
+          }
+          setOptimisticMsgs(next)
+          setSettledIndex(next.length - 1)
+          queue = []
+          choose = false
+        } catch (e) {
+          if (ctl.signal.aborted) throw e
+          // Gracefully fall back to isolated director mode
+        }
+      }
+
+      let turnTargets = {}
+      if (choose && effectivePresent.length > 1 && !isNarratorOnly) {
+        step('正在决定自然接话人物…')
+        const picked = await direct(
+          { name: currentScene.title, members: effectivePresent },
+          next, sharedCtx, data, ctl.signal, sceneCfg.maxSpeakers || 2,
+        )
+        turnTargets = picked.turnTargets || {}
+        queue = picked
+        choose = false
+      }
+      step('')
+
+      for (; index < queue.length; index++) {
+        const character = queue[index]
+        answer = ''
+        const pacer = createStreamPacer({
+          reducedMotion: reduced,
+          onFrame: shown => {
+            if (stream.current === ctl) setLive({ character, text: shown, replacing, index, count: queue.length })
+          },
+        })
+        activePacer = pacer
+        const emit = text => { answer = text; pacer.push(text) }
+        setLive({ character, text: '', replacing, index, count: queue.length })
+
+        if (character === narrator) {
+          await narrate(c, next, sharedCtx, data, ctl.signal, emit)
+        } else {
+          const liveChar = currentWorld.characters.find(ch => ch.id === character.id) || character
+          const multiNow = effectivePresent.length > 1
+          await requestChat({
+            character: liveChar,
+            messages: next,
+            nickname: data.nickname,
+            provider: currentModel.id,
+            memory: data.memory,
+            context: summaryCtx,
+            through: currentScene.summaryThrough || 0,
+            world: { name: currentWorld.name, premise: currentWorld.premise, rules: currentWorld.rules },
+            playerProfile: currentWorld.playerProfile,
+            clock: currentWorld.clock,
+            scene: {
+              title: currentScene.title,
+              location: currentScene.location,
+              description: currentScene.description,
+              multi: multiNow,
+              members: multiNow ? effectivePresent.map(m => m.name) : undefined,
+            },
+            group: multiNow ? { name: currentScene.title, scene: currentScene.description || currentWorld.premise, members: effectivePresent.map(m => m.name) } : undefined,
+            characterConfig: liveChar.config,
+            sceneConfig: sceneCfg,
+            worldMemories: currentWorld.memories,
+            relations: buildCharRelations(currentWorld, liveChar),
+            direction: currentWorld.directorNotes,
+            tempDirection: currentScene.tempDirection,
+            turnTarget: turnTargets[liveChar.name],
+            availableCast,
+          }, ctl.signal, emit)
+        }
+        if (stream.current !== ctl) return
+        ctl.signal.throwIfAborted()
+        await pacer.finish(200)
+        pacer.stop()
+        activePacer = null
+        if (stream.current !== ctl) return
+        ctl.signal.throwIfAborted()
+
+        const { cleanText, stateDelta } = extractStateDirective(answer)
+        const allowedDelta = mergeDeltaPermissions(stateDelta, sceneCfg)
+        mergeDelta(allowedDelta)
+        const finalContent = cleanText || answer.trim()
+        const attribution = {
+          author: character.id,
+          speaker: character.name,
+          visibleTo: presentIds,
+        }
+        committedReplies.push({ ...attribution, content: finalContent, interrupted: false })
+        next = [...next, withAnswer(replacing ? messages.at(-1) : null, finalContent, attribution, false)]
+        answer = ''
+        setSettledIndex(next.length - 1)
+        setLive(null)
+        setOptimisticMsgs(next)
+      }
+
+      // Gentle automatic world-clock progression if autoAdvance is ON and no explicit time jump occurred
+      if (sceneCfg.autoAdvance && !mergedDelta.setTime && !mergedDelta.timeDeltaMin && committedReplies.length) {
+        const mins = baselineTurnMinutes(userText || '', committedReplies.map(r => r.content).join(' '))
+        if (mins > 0) mergedDelta.timeDeltaMin = mins
+      }
+      const finalDelta = Object.keys(mergedDelta).length ? mergedDelta : null
+
+      // Persist atomically to SQLite
+      if (replacing && committedReplies.length) {
+        const lastRep = committedReplies.at(-1)
+        const updated = await replaceServerLast(currentWorld.id, currentScene.id, {
+          content: lastRep.content,
+          author: lastRep.author,
+          speaker: lastRep.speaker,
+          interrupted: lastRep.interrupted,
+          stateDelta: finalDelta,
+        })
+        setOptimisticMsgs(null)
+        onWorldUpdated?.(updated)
+      } else if (userText !== null || committedReplies.length) {
+        const res = await commitServerTurn(currentWorld.id, currentScene.id, {
+          userMessage: userText !== null ? { content: userText, visibleTo: presentIds } : null,
+          assistantMessages: committedReplies,
+          stateDelta: finalDelta,
+          expectedRevision: currentWorld.revision,
+        })
+        setOptimisticMsgs(null)
+        onWorldUpdated?.(res.world)
+        currentWorld = res.world
+        currentScene = res.world.scenes.find(s => s.id === currentScene.id) || currentScene
+      }
+      retryPlan.current = null
+
+      // Optional auto scene illustration
+      if (data.autoArt && data.imageProvider && !replacing && changeOfScene(next.slice(Math.max(0, history.length - 1)))) {
+        step('检测到转场，正在绘图…'); setLive(null)
+        try {
+          const at = next.length - 1
+          const picture = await generate({
+            data, thread: { ...thread, messages: next }, worldId: currentWorld.id, sceneId: currentScene.id, at,
+            prompt: scenePrompt({ ...thread, messages: next }, c, at, data),
+          }, ctl.signal)
+          onArtChange(picture)
+        } catch (e) { if (!ctl.signal.aborted) warn('转场绘图失败：' + e.message) }
+      }
+    } catch (err) {
+      if (stream.current !== ctl) return
+      activePacer?.stop()
+      // Save interrupted partial fragment if user clicked Stop mid-reply
+      if (answer.trim() && !replacing && index < queue.length) {
+        const character = queue[index]
+        const { cleanText } = extractStateDirective(answer)
+        const finalContent = cleanText || answer.trim()
+        committedReplies.push({ author: character.id, speaker: character.name, content: finalContent, interrupted: true })
+        next = [...next, withAnswer(null, finalContent, { author: character.id, speaker: character.name }, true)]
+        setOptimisticMsgs(next)
+      }
+      if (!replacing && currentWorld && !currentWorld.previewOnly && (userText !== null || committedReplies.length)) {
+        try {
+          const res = await commitServerTurn(currentWorld.id, currentScene.id, {
+            userMessage: userText !== null ? { content: userText } : null,
+            assistantMessages: committedReplies,
+            stateDelta: null,
+          })
+          setOptimisticMsgs(null)
+          onWorldUpdated?.(res.world)
+        } catch { /* ignore fallback commit error */ }
+      }
+      if (err?.status === 409) {
+        setConflictNotice(true)
+        setError('当前世界已在另一台设备更新，请刷新同步后重试。')
+      } else if (ctl.signal.aborted && replacing) {
+        warn('已停止生成，原回复已保留。')
+      } else {
+        setError(ctl.signal.aborted ? '已停止生成。' : err instanceof TypeError ? '无法连接服务，请确认 Echo 正在运行。' : (err?.message || '生成失败，请重试。'))
+      }
+    } finally {
+      activePacer?.stop()
+      if (stream.current === ctl) { setLive(null); step(''); stream.current = null }
+    }
+  }
+
+  // Legacy engine (used by built-in 回灯岛 theater)
+  async function runLegacy(history, queue, replacing = false, choose = false) {
     if (savingPaused || stream.current || invalidGroup) return
     if (!currentModel) { modal({ kind: 'settings' }); return }
     const ctl = new AbortController()
     stream.current = ctl
     if (searchQuery) clearSearch()
     follow.current = true
-    setError(''); warn(''); step('准备剧情…')
-    let next = history, index = 0, answer = '', frame = null
+    setError(''); warn(''); setSettledIndex(-1)
+    let next = history, index = 0, answer = '', activePacer = null
     let story = storyOf(thread)
     const automatic = history === messages && !replacing
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+    const range = compressionRange(story, history, data)
+    if (!choose && !(range && !replacing) && queue[0]) {
+      setLive({ character: queue[0], text: '', replacing, index: 0, count: queue.length })
+    }
     function append(interrupted = false) {
       const speaker = queue[index]
       const attribution = group || speaker === narrator ? { author: speaker.id, speaker: speaker.name } : {}
       next = [...next, withAnswer(replacing ? messages.at(-1) : null, answer, attribution, interrupted)]
       answer = ''
+      setSettledIndex(next.length - 1)
+      setLive(null)
       update(next)
     }
-    // The unmount cleanup also aborts. Flush synchronously while the old thread
-    // is still identifiable. Never replace a complete answer with a partial one.
     function keepFragment() {
+      activePacer?.stop()
       if (answer.trim() && !replacing && index < queue.length) { append(true); index++ }
     }
     ctl.signal.addEventListener('abort', keepFragment, { once: true })
     try {
-      const range = compressionRange(story, history, data)
       if (range && !replacing) {
         step('正在压缩记忆…')
         try {
@@ -233,22 +685,25 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
       for (; index < queue.length; index++) {
         const character = queue[index]
         answer = ''
-        const paint = () => {
-          frame = null
-          if (stream.current === ctl) setLive({ character, text: answer, replacing, index, count: queue.length })
-        }
-        // Keep every token for stop/retry, but only repaint once per animation frame.
-        const emit = text => {
-          answer = text
-          if (frame === null) frame = requestAnimationFrame(paint)
-        }
-        paint()
+        const pacer = createStreamPacer({
+          reducedMotion: reduced,
+          onFrame: shown => {
+            if (stream.current === ctl) setLive({ character, text: shown, replacing, index, count: queue.length })
+          },
+        })
+        activePacer = pacer
+        const emit = text => { answer = text; pacer.push(text) }
+        setLive({ character, text: '', replacing, index, count: queue.length })
         if (character === narrator) await narrate(c, next, shared, data, ctl.signal, emit)
         else await requestChat({
           character, messages: next, nickname: data.nickname, provider: currentModel.id, memory: data.memory, context, through: story.through,
           group: group ? { name: group.name, scene: group.scene, members: members.map(m => m.name) } : undefined,
         }, ctl.signal, emit)
-        if (frame !== null) cancelAnimationFrame(frame)
+        if (stream.current !== ctl) return
+        ctl.signal.throwIfAborted()
+        await pacer.finish(200)
+        pacer.stop()
+        activePacer = null
         if (stream.current !== ctl) return
         ctl.signal.throwIfAborted()
         append()
@@ -264,7 +719,6 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
       }
     } catch (err) {
       if (stream.current !== ctl) return
-      // Transport errors can arrive after the first chunk, just like Stop.
       if (!ctl.signal.aborted) keepFragment()
       if (ctl.signal.aborted && replacing) { warn('已停止生成，原回复已保留。'); return }
       if (index < queue.length) {
@@ -272,29 +726,83 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
         setError(ctl.signal.aborted ? '已停止生成。' : err instanceof TypeError ? '无法连接本地服务，请确认项目正在运行。' : err.message)
       }
     } finally {
-      if (frame !== null) cancelAnimationFrame(frame)
+      activePacer?.stop()
       if (stream.current === ctl) { setLive(null); step(''); stream.current = null }
     }
   }
 
-  const canRetry = last?.scene ? false : group ? !invalidGroup && !last?.opening && (last?.role === 'user' || member(last?.author)) : !first
+  const canRetry = last?.scene ? false
+    : isUnified ? !last?.opening && Boolean(last) && (last.role === 'user' || last.role === 'assistant')
+    : group ? !invalidGroup && !last?.opening && (last?.role === 'user' || member(last?.author)) : !first
+
   function retryLast() {
-    if (last.author === narrator.id) run(messages.slice(0, -1), [narrator], true)
-    else send('', true)
+    if (!last) return
+    if (last.author === narrator.id) {
+      if (isUnified) runUnified(messages.slice(0, -1), [narrator], true, false, null)
+      else runLegacy(messages.slice(0, -1), [narrator], true)
+      return
+    }
+    if (isUnified && last.role === 'assistant') {
+      const targetChar = worldData.characters.find(ch => ch.id === last.author) || presentChars[0]
+      if (targetChar) runUnified(messages.slice(0, -1), [targetChar], true, false, null)
+      return
+    }
+    send('', true)
   }
-  function startFresh() {
-    if (previewOnly) {
-      setInfo(false); warn('已经是新对话了，发出第一条消息后会保存。')
-      input.current?.focus({ preventScroll: true })
-    } else newChat()
+
+  async function handleUndoLastTurn() {
+    if (!isUnified || busy || !activeScene?.lastUndoableTurnId || worldData.previewOnly) return
+    setError(''); warn('')
+    try {
+      const res = await undoServerTurn(worldData.id, activeScene.id)
+      onWorldUpdated?.(res.world)
+      if (res.restoredInput) {
+        setRestoredDraft({ id: Date.now(), text: res.restoredInput })
+      }
+      warn('已撤回上一轮对话，原消息已放回输入框。')
+    } catch (err) {
+      setError(err.message || '撤回失败。')
+    }
   }
-  function restore() {
+
+  async function restore() {
     if (busy || !last?.versions?.length) return
+    if (isUnified && !worldData.previewOnly) {
+      try {
+        const updated = await restoreServerVersion(worldData.id, activeScene.id)
+        onWorldUpdated?.(updated)
+        retryPlan.current = null; setError(''); warn('')
+      } catch (err) { setError(err.message || '切换版本失败。') }
+      return
+    }
     update([...messages.slice(0, -1), previousAnswer(last)])
     retryPlan.current = null; setError(''); warn('')
   }
 
-  // Keep MessageHistory callbacks referentially stable so memoized rows skip work.
+  function startFresh() {
+    if (previewOnly) {
+      setInfo(false); warn('已经是新世界了，发出第一条消息后会自动保存。')
+      input.current?.focus({ preventScroll: true })
+    } else newChat?.()
+  }
+
+  async function openPersistedStudio(targetStudio) {
+    if (isUnified && worldData.previewOnly && onEnsureWorldPersisted) {
+      try {
+        await onEnsureWorldPersisted(worldData)
+      } catch (err) {
+        setError(err.message || '初始化世界失败，请重试。')
+        return
+      }
+    }
+    show(targetStudio)
+  }
+
+  function openGodDrawer() {
+    setDrawerTab('god')
+    setInfo(true)
+  }
+
   const retryRef = useRef(retryLast)
   retryRef.current = retryLast
   const onRetryStable = useCallback(() => retryRef.current(), [])
@@ -308,15 +816,27 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
   const onOpenAlbum = useCallback((at, focus) => show({ kind: 'art', at, initial: 'album', focus }), [])
   const openFormatHelp = useCallback(() => show({ kind: 'format' }), [])
 
-  const heartProps = { c, favorites: data.favorites, favorite }
-  const tools = [
+  const canUndo = isUnified && !worldData.previewOnly && Boolean(activeScene?.lastUndoableTurnId)
+  const heartProps = { c: { ...c, id: c.templateId || c.id }, favorites: data.favorites, favorite }
+
+  const tools = isUnified ? [
+    [Earth, '世界管理', () => openPersistedStudio({ kind: 'worldStudio', tab: 'cast' })],
+    [Sparkles, '上帝旁聊', openGodDrawer],
+    ...(canUndo ? [[Undo2, '撤回上一轮', handleUndoLastTurn]] : []),
+    [WandSparkles, '画场景', () => openPersistedStudio({ kind: 'art', at: messages.length - 1 })],
+    [Images, '相册', () => openPersistedStudio({ kind: 'art', initial: 'album', at: messages.length - 1 })],
+    [BookOpen, '旁白', () => runUnified(messages, [narrator], false, false, null)],
+    ...(group ? [[Play, '续聊一轮', () => runUnified(messages, continuation.queue, false, continuation.choose, null)]] : []),
+    [Scan, immersive ? '退出沉浸' : '沉浸', () => immerse(v => !v)],
+  ] : [
     [Brain, '故事手册', () => show({ kind: 'journal' })],
     [WandSparkles, '画场景', () => show({ kind: 'art', at: messages.length - 1 })],
     [Images, '相册', () => show({ kind: 'art', initial: 'album', at: messages.length - 1 })],
-    [BookOpen, '旁白', () => run(messages, [narrator])],
-    ...(group ? [[Play, '续聊一轮', () => run(messages, continuation.queue, false, continuation.choose)]] : []),
+    [BookOpen, '旁白', () => runLegacy(messages, [narrator])],
+    ...(group ? [[Play, '续聊一轮', () => runLegacy(messages, continuation.queue, false, continuation.choose)]] : []),
     [Scan, immersive ? '退出沉浸' : '沉浸', () => immerse(v => !v)],
   ]
+
   const toolButtons = tools.map(([Icon, title, action]) => <button key={title} type="button" onClick={() => {
     if (studio?.kind === 'tools') show(null)
     action()
@@ -326,34 +846,89 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
   </button>)
 
   const activeScenery = visibleScenery(reading, wallpaper)
+
+  async function quickTogglePresence(ch) {
+    if (!isUnified || worldData.previewOnly || busy) return
+    const isIn = activeScene.presentIds.includes(ch.id)
+    if (isIn && activeScene.presentIds.length <= 1) {
+      warn('场景中至少保留一位角色。')
+      return
+    }
+    try {
+      const res = await applyServerWorldOps(worldData.id, [{
+        op: 'move_characters',
+        data: { sceneId: activeScene.id, ...(isIn ? { leave: [ch.id] } : { enter: [ch.id] }) },
+      }], worldData.revision)
+      onWorldUpdated?.(res.world)
+    } catch (err) {
+      warn(err.message || '调整在场人物失败。')
+    }
+  }
+
   return <div className={`room ${immersive ? 'immersive' : ''}`} aria-busy={busy}>
     <div className={`chat-main ${reading.layout === 'novel' ? 'novel' : ''} ${wallpaper ? 'has-art' : ''}`}
       data-scenery={activeScenery} style={{ ...style, ...wallpaper }}>
       <SceneryLayer scene={activeScenery} active={reading.motion} variant="chat"/>
       <header className="chat-head">
         <IconBtn label="返回" onClick={back}><ArrowLeft size={21}/></IconBtn>
-        <div className="chat-name"><Portrait c={c} onReady={portraitLoaded}/><b>{thread.title || c.name}</b></div>
+        <div className="chat-name">
+          <Portrait c={c} onReady={portraitLoaded}/>
+          <div className="chat-title-stack">
+            <b>{isUnified ? worldData.name : (thread.title || c.name)}</b>
+            {isUnified && <button type="button" className="scene-pill-btn" onClick={() => openPersistedStudio({ kind: 'worldStudio', tab: 'scenes' })} title="切换或新建场景">
+              <MapPin size={12}/>{activeScene.title}{presentChars.length > 1 ? ` · ${presentChars.length}人在场` : ''}
+            </button>}
+          </div>
+        </div>
+
+        {isUnified && <button type="button" className="clock-pill" onClick={() => openPersistedStudio({ kind: 'clock' })} title={worldData.clock?.label || '世界时钟'}>
+          <Clock3 size={14}/><span>{compactClockLabel(worldData.clock)}</span>
+        </button>}
+
+        {isUnified && <IconBtn label="人物与场景配置" onClick={() => openPersistedStudio({ kind: 'config' })}><SlidersHorizontal size={18}/></IconBtn>}
+
+        {isUnified && <button type="button" className={`god-head-btn ${drawerTab === 'god' ? 'active' : ''}`} onClick={() => {
+          const isSmall = matchMedia('(max-width: 1080px)').matches
+          if (isSmall) {
+            if (info && drawerTab === 'god') setInfo(false)
+            else { setDrawerTab('god'); setInfo(true) }
+          } else {
+            setDrawerTab(cur => cur === 'god' ? 'info' : 'god')
+          }
+        }} title="切换上帝视角旁聊">
+          <Sparkles size={16}/><span>上帝</span>
+        </button>}
+
         <IconBtn label="聊天外观" className="appearance-trigger" aria-haspopup="dialog" onClick={() => show({ kind: 'appearance' })}>
           <Palette size={19}/><span>{reading.layout === 'novel' ? '小说' : '外观'}</span>
         </IconBtn>
-        {world ? <button type="button" className="world-return" onClick={back}>{world.name}</button> : group ? <IconBtn label="管理群聊" onClick={editGroup} disabled={busy}><Pencil size={18}/></IconBtn> : <>
-          <HeartBtn {...heartProps}/>
-          <IconBtn label="新建对话" onClick={startFresh}><MessageCirclePlus size={20}/></IconBtn>
-        </>}
-        {!world && <IconBtn className="info-toggle" label="角色资料" onClick={() => setInfo(true)}><PanelRight size={19}/></IconBtn>}
+        {world ? <button type="button" className="world-return" onClick={back}>{world.name}</button>
+          : isUnified ? null
+          : group ? <IconBtn label="管理群聊" onClick={editGroup} disabled={busy}><Pencil size={18}/></IconBtn>
+          : <>
+            <HeartBtn {...heartProps}/>
+            <IconBtn label="新建对话" onClick={startFresh}><MessageCirclePlus size={20}/></IconBtn>
+          </>}
+        {!world && <IconBtn className="info-toggle" label="世界与资料" onClick={() => { setDrawerTab('info'); setInfo(true) }}><PanelRight size={19}/></IconBtn>}
       </header>
+
       {!!hits.length && <div className="search-nav">
         <span>“{searchQuery}”</span><b>{safeCursor + 1} / {hits.length}</b>
         <IconBtn label="上一处" onClick={() => seek((safeCursor + hits.length - 1) % hits.length)}><ArrowUp size={17}/></IconBtn>
         <IconBtn label="下一处" onClick={() => seek((safeCursor + 1) % hits.length)}><ArrowDown size={17}/></IconBtn>
         <IconBtn label="结束查找" onClick={clearSearch}><X size={17}/></IconBtn>
       </div>}
+
       <div className="messages" ref={scroller}>
         <div className="message-wrap">
           {group ? <div className="scene">
-            <div><BookOpen size={15}/>{thread.branch || '开场'}<span>{c.subtitle}</span></div>
-            {group.scene || '群聊已建立。发条消息，邀请大家加入话题。'}
-          </div> : <div className="chat-intro"><Portrait c={c}/><h2>{c.name}</h2><p>{c.subtitle}</p>{thread.branch && <small>{thread.branch}</small>}</div>}
+            <div><BookOpen size={15}/>{thread.branch || activeScene?.location || '多人场景'}<span>{c.subtitle}</span></div>
+            {group.scene || '多人场景已开启，在场人物会按语境自然接话或沉默。'}
+          </div> : <div className="chat-intro">
+            <Portrait c={c}/><h2>{c.name}</h2><p>{c.subtitle}</p>
+            {isUnified && activeScene?.description && <p className="intro-scene">{activeScene.description}</p>}
+            {thread.branch && <small>{thread.branch}</small>}
+          </div>}
           <MessageHistory
             messages={messages}
             c={c}
@@ -361,7 +936,7 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
             busy={busy}
             onArt={onArt}
             onOpenAlbum={onOpenAlbum}
-            canBranch={!!branch}
+            canBranch={!isUnified && !!branch}
             onBranch={onBranchStable}
             scrollToEnd={scrollToEnd}
             voices={voices}
@@ -370,6 +945,7 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
             onRestore={onRestoreStable}
             onRetry={!busy && canRetry ? onRetryStable : null}
             replacing={!!live?.replacing}
+            settledIndex={settledIndex}
             showThoughts={reading.showThoughts}
             speechMode={reading.speechMode}
             scroller={scroller}
@@ -378,58 +954,146 @@ export function Conversation({ thread, c, data, currentModel, update, favorite, 
           {live && <Message voices={voices} text={live.text} c={live.character} speaker={(group || live.character === narrator) && live.character.name} showThoughts={reading.showThoughts} speechMode={reading.speechMode} pending/>}
           {progress && <p className="running" role="status">{progress}</p>}
           {notice && <p className="tip">{notice}</p>}
-          {error && <div role="alert" className="error-box">{error}<button type="button" disabled={busy || savingPaused} onClick={() => {
-            const plan = retryPlan.current
-            if (plan && JSON.stringify(plan.expected) !== JSON.stringify(messages)) {
-              setError(''); warn('对话已有新消息，请根据最新内容重新发送。'); return
-            }
-            if (plan) run(plan.next, plan.queue, plan.replacing, plan.choose)
-          }}>重试</button></div>}
+          {error && <div role="alert" className="error-box">
+            <span>{error}</span>
+            {conflictNotice && onRefreshWorld ? <button type="button" onClick={() => { setConflictNotice(false); setError(''); onRefreshWorld(worldData.id) }}><RefreshCw size={14}/>同步最新</button>
+              : !isUnified && <button type="button" disabled={busy || savingPaused} onClick={() => {
+                const plan = retryPlan.current
+                if (plan && JSON.stringify(plan.expected) !== JSON.stringify(messages)) {
+                  setError(''); warn('对话已有新消息，请根据最新内容重新发送。'); return
+                }
+                if (plan) runLegacy(plan.next, plan.queue, plan.replacing, plan.choose)
+              }}>重试</button>}
+          </div>}
         </div>
       </div>
+
       <div className="compose-wrap">
         {world ? <fieldset disabled={busy || savingPaused} className="world-controls" aria-label="岛上行动">{world.actions}</fieldset> :
           <div className="studio-tools">{toolButtons}</div>}
         {group && (invalidGroup ? <button type="button" className="error-box" onClick={editGroup}>请补齐至少两位不同名字的角色 · 管理群聊</button> :
           <div className="targets" aria-label="指定本轮发言角色">
-            <button type="button" aria-pressed={!selected && !smart} onClick={() => { setTarget(''); smartMode(false) }} disabled={busy}>全员</button>
-            <button type="button" aria-pressed={smart} onClick={() => { setTarget(''); smartMode(true) }} disabled={busy}><Sparkles size={14}/>智能</button>
-            {members.map(m => <button key={m.id} type="button" aria-label={`@${m.name}`} aria-pressed={selected === m.id} onClick={() => { smartMode(false); setTarget(m.id === selected ? '' : m.id); input.current.focus() }} disabled={busy}><Portrait c={m}/><span className="target-name"><span>@</span>{m.name}</span></button>)}
+            <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'smart'} onClick={() => { setTarget(''); setSpeechOverride('smart') }} disabled={busy}><Sparkles size={14}/>智能</button>
+            {isUnified && <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'ensemble'} onClick={() => { setTarget(''); setSpeechOverride('ensemble') }} disabled={busy} title="无秘密冲突时 1 次调用生成多人互动"><Zap size={14}/>同屏</button>}
+            <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'all'} onClick={() => { setTarget(''); setSpeechOverride('all') }} disabled={busy}>全员</button>
+            {members.map(m => <button key={m.id} type="button" aria-label={`@${m.name}`} aria-pressed={selected === m.id} onClick={() => { setSpeechOverride('all'); setTarget(m.id === selected ? '' : m.id); input.current.focus() }} disabled={busy}><Portrait c={m}/><span className="target-name"><span>@</span>{m.name}</span></button>)}
           </div>)}
-        <Composer {...{ scroller, follow, immersive, savingPaused }} clearTarget={() => setTarget('')} hasModel={models.some(m => m.purpose === 'text')} openTools={world ? null : () => show({ kind: 'tools' })} openFormatHelp={openFormatHelp} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
+        <Composer {...{ scroller, follow, immersive, savingPaused, restoredDraft }} clearTarget={() => setTarget('')} hasModel={models.some(m => m.purpose === 'text')} openTools={world ? null : () => show({ kind: 'tools' })} openFormatHelp={openFormatHelp} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
       </div>
     </div>
+
     {studio?.kind === 'appearance' && <Appearance settings={reading} portraitColor={portraitColor} character={group ? members[0] : c}
       wallpaper={wallpaper} close={() => show(null)} save={applyReading}/>}
     {studio?.kind === 'format' && <FormatGuideDialog close={() => show(null)} openAppearance={() => show({ kind: 'appearance' })}/>}
     {studio?.kind === 'tools' && <Dialog title="聊天工具" close={() => show(null)}>
       <div className="tool-grid">
         {toolButtons}
+        {isUnified && !worldData.previewOnly && <button type="button" onClick={() => show({ kind: 'clock' })}><Clock3 size={15}/>世界时钟</button>}
+        {isUnified && !worldData.previewOnly && <button type="button" onClick={() => show({ kind: 'config' })}><SlidersHorizontal size={15}/>运行配置</button>}
         <button type="button" aria-label="格式说明" onClick={openFormatHelp}><CircleHelp size={15}/>格式说明</button>
       </div>
       <p className="tool-note">{group ? '「续聊一轮」不发送草稿。「旁白」和「续聊一轮」' : '「旁白」'}会直接请求模型。</p>
     </Dialog>}
-    {studio?.kind === 'journal' && <Journal {...studioProps}/>}
+    {studio?.kind === 'journal' && !isUnified && <Journal {...studioProps}/>}
     {studio?.kind === 'art' && <ArtStudio {...studioProps} {...studio} art={art} onArtChange={onArtChange}/>}
-    {info && <button type="button" className="backdrop info-toggle" aria-label="收起角色资料" onClick={() => setInfo(false)}/>}
-    {!world && <section ref={drawer} role={info ? 'dialog' : undefined} aria-label="资料" aria-modal={info || undefined} className={`bio ${info ? 'show' : ''}`} style={style}>
-      <IconBtn className="info-toggle" label="关闭资料" onClick={() => setInfo(false)}><X size={19}/></IconBtn>
-      {group ? <>
-        <h2>{c.name}</h2><p>{group.scene || '自由聊天'}</p>
-        <h3 className="members-title">群成员 · {members.length} 位 AI 角色</h3>
-        {members.map(m => <div key={m.id} className="member-row"><Portrait c={m} onReady={portraitLoaded}/><span>{m.name}<small>{m.subtitle}</small></span></div>)}
-        <button type="button" onClick={editGroup} disabled={busy}><Pencil/>修改群名和成员</button>
-      </> : <>
-        <Portrait c={c}/><h2>{c.name}</h2><p>{c.subtitle}</p><div>{c.tags.map(tag => <span className="tag" key={tag}>{tag}</span>)}</div>
-        {c.feature && <p>{c.feature}</p>}
-        {script && <div className="role-scenario">
-          <h3 className="members-title">和{c.name}一起群聊</h3>
-          <ScenarioCard {...{ script, startScenario }} disabled={busy}/>
+    {studio?.kind === 'clock' && isUnified && <WorldClockDialog world={worldData} scene={activeScene} onApplied={w => onWorldUpdated?.(w)} close={() => show(null)}/>}
+    {studio?.kind === 'config' && isUnified && <ConfigMenuDialog world={worldData} scene={activeScene} onApplied={w => onWorldUpdated?.(w)} close={() => show(null)}/>}
+    {studio?.kind === 'worldStudio' && isUnified && <WorldStudioDialog
+      world={worldData} scene={activeScene} data={data} characters={libraryCharacters}
+      initialTab={studio.tab || 'cast'} onApplied={w => onWorldUpdated?.(w)}
+      onSwitchScene={sid => onSwitchScene?.(sid)} settings={settings} close={() => show(null)}/>}
+
+    {info && <button type="button" className="backdrop info-toggle" aria-label="收起侧边面板" onClick={() => setInfo(false)}/>}
+    {!world && <section ref={drawer} role={info ? 'dialog' : undefined} aria-label="世界与上帝面板" aria-modal={info || undefined}
+      className={`bio ${info ? 'show' : ''} ${isUnified && drawerTab === 'god' ? 'god-mode' : ''}`} style={style}>
+      <IconBtn className="info-toggle" label="关闭面板" onClick={() => setInfo(false)}><X size={19}/></IconBtn>
+      {isUnified ? <>
+        <div className="bio-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={drawerTab === 'info'} onClick={() => setDrawerTab('info')}><Earth size={14}/>世界与人物</button>
+          <button type="button" role="tab" aria-selected={drawerTab === 'god'} onClick={() => setDrawerTab('god')}><Sparkles size={14}/>上帝旁聊</button>
+        </div>
+        {drawerTab === 'god' ? <DirectorPanel
+          world={worldData}
+          scene={activeScene}
+          currentModel={currentModel}
+          openSettings={settings}
+          onWorldUpdated={w => onWorldUpdated?.(w)}
+          onRegenerateLast={retryLast}
+          canRegenerate={!busy && canRetry && last?.role === 'assistant'}
+          disabled={busy || savingPaused}
+        /> : <div className="bio-world-body">
+          <div className="bio-world-head">
+            <h2>{worldData.name}</h2>
+            <small>{worldData.genre} · {worldData.clock?.label}</small>
+          </div>
+          {worldData.premise && <p className="bio-premise">{worldData.premise}</p>}
+          {(worldData.directorNotes || activeScene.tempDirection) && <div className="bio-directions">
+            {activeScene.tempDirection && <div className="dir-pill"><b>本场临时指引：</b>{activeScene.tempDirection}</div>}
+            {worldData.directorNotes && <div className="dir-pill"><b>长期方向：</b>{worldData.directorNotes}</div>}
+          </div>}
+
+          <div className="bio-section-head">
+            <h3>世界人物志 · {worldData.characters.length}</h3>
+            {!worldData.previewOnly && <button type="button" className="text-btn" onClick={() => show({ kind: 'worldStudio', tab: 'cast' })}>管理</button>}
+          </div>
+          <div className="bio-cast-list">
+            {worldData.characters.map(ch => {
+              const present = activeScene.presentIds.includes(ch.id)
+              return <div key={ch.id} className={`member-row bio-char ${present ? 'present' : 'away'}`}>
+                <Portrait c={ch} onReady={portraitLoaded}/>
+                <span>
+                  <b>{ch.name}{ch.kind === 'npc' && <em className="npc-tag">NPC</em>}</b>
+                  <small>{ch.activity || ch.subtitle || (present ? '当前在场' : '未在当前场景')}</small>
+                </span>
+                {!worldData.previewOnly && <button type="button" className="presence-btn" disabled={busy} onClick={() => quickTogglePresence(ch)}>
+                  {present ? '离场' : '拉入'}
+                </button>}
+              </div>
+            })}
+          </div>
+
+          {worldData.scenes.length > 0 && <>
+            <div className="bio-section-head">
+              <h3>场景切换 · {worldData.scenes.length}</h3>
+              {!worldData.previewOnly && <button type="button" className="text-btn" onClick={() => show({ kind: 'worldStudio', tab: 'scenes' })}>+ 场景</button>}
+            </div>
+            <div className="bio-scene-list">
+              {worldData.scenes.map(s => <button key={s.id} type="button" className={`bio-scene-btn ${s.id === activeScene.id ? 'active' : ''}`}
+                onClick={() => onSwitchScene?.(s.id)}>
+                <MapPin size={14}/><span>{s.title}</span><small>{s.presentIds.length}人</small>
+              </button>)}
+            </div>
+          </>}
+
+          {!worldData.previewOnly && <div className="bio-quick-actions">
+            <button type="button" onClick={() => show({ kind: 'worldStudio', tab: 'memories' })}><Brain size={16}/>记忆库 ({worldData.memories.length})</button>
+            <button type="button" onClick={() => show({ kind: 'worldStudio', tab: 'relations' })}><UsersRound size={16}/>关系网 ({worldData.relations.length})</button>
+            <button type="button" onClick={() => show({ kind: 'config' })}><SlidersHorizontal size={16}/>人物与场景配置</button>
+            <button type="button" onClick={() => show({ kind: 'clock' })}><Clock3 size={16}/>调整世界时间</button>
+            {!group && <button type="button" onClick={startFresh}><MessageCirclePlus size={16}/>和{c.name}新开世界</button>}
+            {onDeleteWorld && <button type="button" className="danger-row" onClick={() => {
+              if (window.confirm(`确定永久删除世界「${worldData.name}」吗？无法撤销。`)) onDeleteWorld(worldData.id)
+            }}><Trash2 size={16}/>删除此世界</button>}
+          </div>}
         </div>}
-        <button type="button" onClick={startFresh}><MessageCirclePlus/>新建对话</button>
-        {data.custom.some(item => item.id === c.id) && <button type="button" onClick={() => modal({ kind: 'edit', c })}><Pencil/>编辑角色</button>}
+      </> : <>
+        {group ? <>
+          <h2>{c.name}</h2><p>{group.scene || '自由聊天'}</p>
+          <h3 className="members-title">群成员 · {members.length} 位 AI 角色</h3>
+          {members.map(m => <div key={m.id} className="member-row"><Portrait c={m} onReady={portraitLoaded}/><span>{m.name}<small>{m.subtitle}</small></span></div>)}
+          <button type="button" onClick={editGroup} disabled={busy}><Pencil/>修改群名和成员</button>
+        </> : <>
+          <Portrait c={c}/><h2>{c.name}</h2><p>{c.subtitle}</p><div>{c.tags.map(tag => <span className="tag" key={tag}>{tag}</span>)}</div>
+          {c.feature && <p>{c.feature}</p>}
+          {script && <div className="role-scenario">
+            <h3 className="members-title">和{c.name}一起群聊</h3>
+            <ScenarioCard {...{ script, startScenario }} disabled={busy}/>
+          </div>}
+          <button type="button" onClick={startFresh}><MessageCirclePlus/>新建对话</button>
+          {data.custom.some(item => item.id === c.id) && <button type="button" onClick={() => modal({ kind: 'edit', c })}><Pencil/>编辑角色</button>}
+        </>}
+        {!previewOnly && <button type="button" onClick={() => modal({ kind: 'deleteThread', id: thread.id })}><Trash2/>删除对话</button>}
       </>}
-      {!previewOnly && <button type="button" onClick={() => modal({ kind: 'deleteThread', id: thread.id })}><Trash2/>删除对话</button>}
     </section>}
   </div>
 }

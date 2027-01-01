@@ -4,15 +4,17 @@ import { IconBtn, Portrait } from '../discover'
 import { narrator } from '../story'
 import { copyMessageText, hasSemanticMarkers, speechMessageText, visibleMessageParts } from './message-format.js'
 import { highlightSegments } from './conversation-utils.js'
+import { splitMultiBubbles, stripControlBlock } from '../../epistemic.mjs'
 
 export const Message = memo(function Message({
-  index, text, user, c, speaker, voices, hit, interrupted, pending,
+  index, text, user, c, speaker, voices, hit, interrupted, pending, fromStream = false,
   showThoughts = true, speechMode = 'dialogue',
   canRetry = false, onRetry, versionCount = 0, onRestore,
   canBranch = false, onArt, onBranch, busy = false,
 }) {
   const [more, setMore] = useState(false)
   const row = useRef(null)
+
   useEffect(() => {
     if (!more) return
     const outside = e => {
@@ -22,18 +24,36 @@ export const Message = memo(function Message({
     return () => document.removeEventListener('click', outside)
   }, [more])
 
-  const parts = useMemo(() => text ? visibleMessageParts(text, { showThoughts }) : [], [text, showThoughts])
-  const hasMarkers = useMemo(() => hasSemanticMarkers(text), [text])
-  const content = useMemo(() => {
-    if (!text) return null
-    if (!parts.length) return <span className="message-thought-hidden">（心声已隐藏）</span>
+  const cleanedText = useMemo(() => stripControlBlock(text || '', { streaming: !!pending }), [text, pending])
+  const bubbleTexts = useMemo(() => {
+    if (!cleanedText) return []
+    const rawBubbles = splitMultiBubbles(cleanedText)
+    return rawBubbles.length ? rawBubbles : [cleanedText]
+  }, [cleanedText])
+
+  const bubbleParts = useMemo(
+    () => bubbleTexts.map(item => visibleMessageParts(item, { showThoughts, streaming: !!pending })),
+    [bubbleTexts, showThoughts, pending],
+  )
+  const hasVisibleContent = useMemo(() => bubbleParts.some(p => p.length > 0), [bubbleParts])
+  const hasMarkers = useMemo(() => !pending && hasSemanticMarkers(cleanedText), [cleanedText, pending])
+
+  const renderBubbleBody = (parts, isLastBubble) => {
+    if (pending) {
+      return parts.map((segment, segIndex) => (
+        <span key={`${segment.type}-${segIndex}`} className={`message-segment message-${segment.type}`}>
+          {segment.text}
+          {isLastBubble && segIndex === parts.length - 1 && <span className="stream-caret" aria-hidden="true">{'\u2060'}</span>}
+        </span>
+      ))
+    }
     return highlightSegments(parts, hit).map((segment, segIndex) => (
       <span key={`${segment.type}-${segIndex}`} className={`message-segment message-${segment.type}`}>
         {segment.chunks.map((chunk, chunkIndex) =>
           chunk.mark ? <mark key={chunkIndex}>{chunk.text}</mark> : chunk.text)}
       </span>
     ))
-  }, [text, parts, hit])
+  }
 
   const [copiedKind, setCopiedKind] = useState('')
   const [speaking, setSpeaking] = useState(false)
@@ -84,7 +104,16 @@ export const Message = memo(function Message({
   }
 
   const narration = c?.id === narrator.id
-  return <div ref={row} data-hit={hit ? true : undefined} className={`message ${user ? 'from-me' : ''}${pending ? ' pending' : ''}${narration ? ' narration' : ''}${more ? ' expanded' : ''}`}
+  const className = [
+    'message',
+    user ? 'from-me' : '',
+    pending ? 'pending' : '',
+    fromStream ? 'from-stream' : '',
+    narration ? 'narration' : '',
+    more ? 'expanded' : '',
+  ].filter(Boolean).join(' ')
+
+  return <div ref={row} data-hit={hit ? true : undefined} className={className}
     onKeyDown={e => { if (more && e.key === 'Escape') { setMore(false); e.currentTarget.querySelector('.read-actions')?.focus() } }}
     style={voices?.[c?.id] ? { '--voice': voices[c.id] } : undefined}>
     {narration ? <span className="user-icon"><Film size={18}/></span> : user || !c ? <span className="user-icon"><UserRound size={20}/></span> : <Portrait c={c}/>}
@@ -92,8 +121,20 @@ export const Message = memo(function Message({
       <div className={`speaker${speaker ? '' : ' novel-only'}`}>{user ? '我' : speaker || c?.name || '角色'}</div>
       {!pending && <IconBtn label="消息操作" className="read-actions" aria-expanded={more}
         onClick={() => setMore(open => !open)}><Ellipsis size={18}/></IconBtn>}
-      <div className="bubble">{content ||
-        <div className="typing" aria-label="正在回复"><i/><i/><i/></div>}</div>
+      {!hasVisibleContent ? (
+        <div className="bubble">
+          {pending ? <div className="typing" aria-label="正在回复"><i/><i/><i/></div>
+            : cleanedText ? <span className="message-thought-hidden">（心声已隐藏）</span> : null}
+        </div>
+      ) : bubbleParts.filter(p => p.length > 0).length <= 1 ? (
+        <div className="bubble">{renderBubbleBody(bubbleParts.find(p => p.length > 0) || [], true)}</div>
+      ) : (
+        <div className="bubble-stack">
+          {bubbleParts.filter(p => p.length > 0).map((parts, idx, arr) => (
+            <div className="bubble" key={idx}>{renderBubbleBody(parts, idx === arr.length - 1)}</div>
+          ))}
+        </div>
+      )}
       {interrupted && <span className="interrupted">生成已中断 · 已保留片段</span>}
       {more && !pending && <div className="message-buttons">
         <IconBtn label={copiedKind === 'plain' ? '已复制纯文本' : '复制纯文本'} className={copiedKind === 'plain' ? 'copied' : ''} onClick={() => copy('plain')}>

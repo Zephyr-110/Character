@@ -3,6 +3,7 @@ import { BookOpen, Brain, Download, Heart, HeartHandshake, ImagePlus, Lock, Lock
 import { CancelButton, Dialog } from './dialogs'
 import { Portrait, IconBtn } from './discover'
 import { referenceFrom, pictures, storePicture, deletePicture, updateAlbum } from './storage'
+import { listServerArt, updateServerArt, deleteServerArt } from './world-api'
 import { storyOf, compressionRange, compress, scenePrompt, refine, generate } from './story'
 
 function useJob() {
@@ -84,7 +85,7 @@ export function Journal({thread,c,data,close,update,initial='memory',settings}) 
   </Dialog>
 }
 
-export function ArtStudio({thread,c,at,data,models,close,settings,art,onArtChange,focus,initial='create',update}) {
+export function ArtStudio({thread,worldId,sceneId,c,at,data,models,close,settings,art,onArtChange,focus,initial='create',update}) {
   const [tab,choose]=useState(initial)
   const [prompt,setPrompt]=useState(()=>scenePrompt(thread,c,at,data))
   const [savedPrompt,markSaved]=useState(prompt)
@@ -100,37 +101,48 @@ export function ArtStudio({thread,c,at,data,models,close,settings,art,onArtChang
   const cast=c.members || [c]
   // The room already owns this thread's images. Only the all-role view needs more.
   useEffect(() => {
-    if (filter !== 'role' || otherThreads !== null || !thread.owner) return
+    if (filter !== 'role' || otherThreads !== null) return
     let active = true
-    pictures('owner', thread.owner).then(rows => {
-      if (active) setOtherThreads(rows.filter(pic => pic.thread !== thread.id))
+    const req = worldId
+      ? listServerArt({ worldId }).then(rows => rows.filter(pic => pic.sceneId !== (sceneId || thread.id)))
+      : thread.owner
+        ? pictures('owner', thread.owner).then(rows => rows.filter(pic => pic.thread !== thread.id))
+        : Promise.resolve([])
+    req.then(rows => {
+      if (active) setOtherThreads(rows)
     }).catch(() => {
-      if (active) { setOtherThreads([]); fail('相册读取失败，请检查浏览器存储权限。') }
+      if (active) { setOtherThreads([]); fail('相册读取失败，请稍后重试。') }
     })
     return () => { active = false }
-  }, [filter, otherThreads, thread.id, thread.owner, fail])
+  }, [filter, otherThreads, thread.id, thread.owner, worldId, sceneId, fail])
   const album = useMemo(() => {
     if (filter === 'role') return otherThreads && [...art, ...otherThreads].sort((a,b) => b.time-a.time)
     return (filter === 'star' ? art.filter(pic => pic.star) : [...art]).reverse()
   }, [art, otherThreads, filter])
   function syncPicture(pic, removed = false) {
-    if (pic.thread === thread.id) onArtChange(pic, removed)
+    if (pic.thread === thread.id || pic.sceneId === sceneId) onArtChange(pic, removed)
     else setOtherThreads(rows => updateAlbum(rows, pic, removed))
   }
   function draw() {
     if(!model)return settings()
     run('绘制场景中…',async signal=>{
-      const result=await generate({data,thread,at,prompt,size,cast:cast.filter(m=>selected.includes(m.id)),extra},signal)
+      const result=await generate({data,thread,worldId,sceneId,at,prompt,size,cast:cast.filter(m=>selected.includes(m.id)),extra},signal)
       markSaved(prompt);syncPicture(result);setConfirm(false);inspect(result);choose('album')
     })
   }
   const change=async fields=>{
+    if (worldId) {
+      const next = await updateServerArt(view.id, fields)
+      syncPicture(next); inspect(next)
+      return
+    }
     const next={...view,...fields}
     await storePicture(next);syncPicture(next);inspect(next)
   }
   const remove=async()=>{
     if(!confirm)return setConfirm(true)
-    await deletePicture(view.id)
+    if (worldId) await deleteServerArt(view.id)
+    else await deletePicture(view.id)
     if(thread.wallpaper===view.id)update(null,{wallpaper:''})
     syncPicture(view,true);inspect(null);setConfirm(false)
   }
@@ -154,7 +166,7 @@ export function ArtStudio({thread,c,at,data,models,close,settings,art,onArtChang
       <img className="art-preview" src={view.image} alt="场景预览"/>
       <div className="paint-actions"><button className="text-btn" onClick={()=>{inspect(null);setConfirm(false)}}>返回相册</button>
         <IconBtn label="收藏图片" aria-pressed={!!view.star} onClick={()=>run('保存中…',()=>change({star:!view.star}))}><Heart size={17} fill={view.star?'currentColor':'none'}/></IconBtn>
-        <a className="icon-btn" aria-label="下载图片" download={`Echo-${view.time}.${view.image.split(';')[0].split('/')[1]}`} href={view.image}><Download size={17}/></a>
+        <a className="icon-btn" aria-label="下载图片" download={`Echo-${view.time}.${view.image.startsWith('data:') ? view.image.split(';')[0].split('/')[1] : 'webp'}`} href={view.image}><Download size={17}/></a>
         <button className="text-btn" onClick={()=>{choose('create');setPrompt(view.prompt);setSize(view.size);setConfirm(false)}}><RefreshCw size={14}/>重绘</button>
         <button className="text-btn danger" aria-label={confirm?'确认删除图片':'删除图片'} onClick={()=>run('删除中…',remove)}>{confirm?'确定？':<Trash2 size={16}/>}</button>
       </div>

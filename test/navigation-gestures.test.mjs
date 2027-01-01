@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeRoute, planNavigation, routeKind } from '../src/back-stack.js'
-import { classifyHorizontalGesture, shouldCommitSidebar, shouldCommitTab } from '../src/gestures.js'
+import { classifyHorizontalGesture, shouldCommitSidebar, shouldCommitTab, sidebarSnapDuration } from '../src/gestures.js'
 
 test('back stack keeps tab switching flat and pops cleanly back to home', () => {
   assert.equal(normalizeRoute('#home'), '')
@@ -73,4 +73,10 @@ test('mobile gestures: home right-swipe opens sidebar; interior swipes switch ta
   assert.equal(shouldCommitTab(-85, -0.1, 390), true)
   assert.equal(shouldCommitTab(30, 0.5, 390), true)
   assert.equal(shouldCommitTab(15, 0.1, 390), false)
+
+  // Snap duration scales with remaining distance and returns 0 when already settled
+  assert.equal(sidebarSnapDuration(1, true), 0)
+  assert.equal(sidebarSnapDuration(0, false), 0)
+  assert.ok(sidebarSnapDuration(0.8, true) < sidebarSnapDuration(0.2, true))
+  assert.ok(sidebarSnapDuration(0.2, false) < sidebarSnapDuration(0.8, false))
 })

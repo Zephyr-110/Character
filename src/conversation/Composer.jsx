@@ -6,19 +6,47 @@ import { recipients, retarget } from '../interactions'
 import { insertMention, mentionAt } from '../mentions'
 
 // Keep scroll feedback local: reading earlier messages never re-renders the history.
-function useFollow(scroller, follow, threshold) {
+// While streaming (`busy`), content growth alone never disengages auto-follow;
+// scrolling upward immediately hands control back to the reader.
+function useFollow(scroller, follow, threshold, busy) {
   const [away, setAway] = useState(false)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+
   useLayoutEffect(() => {
     const el = scroller.current
+    if (!el) return
+    let lastTop = el.scrollTop
     const atEnd = () => el.scrollHeight - el.scrollTop - el.clientHeight < threshold
+    const pinBottom = () => {
+      el.scrollTop = el.scrollHeight
+      lastTop = el.scrollTop
+    }
     const sync = () => {
-      follow.current = atEnd()
-      setAway(!follow.current)
+      const top = el.scrollTop
+      if (atEnd()) {
+        follow.current = true
+        setAway(false)
+        lastTop = top
+        return
+      }
+      if (busyRef.current && follow.current && top >= lastTop - 2) {
+        pinBottom()
+        setAway(false)
+        return
+      }
+      follow.current = false
+      setAway(true)
+      lastTop = top
     }
     const observer = new ResizeObserver(() => {
-      // The keyboard and a multiline draft can both shrink the viewport.
-      if (follow.current) el.scrollTop = el.scrollHeight
-      setAway(!atEnd())
+      // The keyboard, streaming line wraps, and multiline drafts can all shift heights.
+      if (follow.current) {
+        pinBottom()
+        setAway(false)
+      } else {
+        setAway(!atEnd())
+      }
     })
     observer.observe(el)
     observer.observe(el.firstElementChild)
@@ -31,9 +59,17 @@ function useFollow(scroller, follow, threshold) {
 export function Composer({
   input, send, stream, replySlot, openTools, openFormatHelp, suggestions, c, selected, smart, live,
   busy, invalidGroup, settings, currentModel, drafts, threadId, clearTarget, hasModel, scroller,
-  follow, immersive, savingPaused,
+  follow, immersive, savingPaused, restoredDraft,
 }) {
   const [draft, setDraft] = useState(() => drafts.get(threadId)?.text || '')
+  const lastRestoredId = useRef(0)
+  useLayoutEffect(() => {
+    if (restoredDraft?.id && restoredDraft.id !== lastRestoredId.current) {
+      lastRestoredId.current = restoredDraft.id
+      setDraft(restoredDraft.text || '')
+      input.current?.focus({ preventScroll: true })
+    }
+  }, [restoredDraft, input])
   const [menu, setMenu] = useState(null)
   const caret = useRef(null)
   const activeOption = useRef(null)
@@ -42,7 +78,7 @@ export function Composer({
   const blocked = savingPaused || plan?.blocked
   const corrected = plan?.conflict && retarget(members, draft, selected)
   const showSuggestions = !immersive && !busy && !draft && !!suggestions?.length
-  const away = useFollow(scroller, follow, showSuggestions ? 14 : 56)
+  const away = useFollow(scroller, follow, showSuggestions ? 14 : 56, busy)
   const status = savingPaused ? '保存已暂停'
     : !members ? (!currentModel && draft ? '草稿已保留，连接后再发送' : 'AI 角色生成的内容为虚构')
     : live ? `${live.character.name} 正在回复 · ${live.index + 1}/${live.count}`
@@ -50,6 +86,7 @@ export function Composer({
 
   function jump() {
     const el = scroller.current
+    follow.current = true
     const smooth = !busy && !matchMedia('(prefers-reduced-motion: reduce)').matches
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'instant' })
   }

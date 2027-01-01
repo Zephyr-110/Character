@@ -1,3 +1,5 @@
+import { stripControlBlock } from '../../epistemic.mjs'
+
 const wordLike = value => !!value && /[\p{L}\p{N}_]/u.test(value)
 
 function canOpenAction(text, index) {
@@ -30,9 +32,12 @@ export const speechModes = [
 /**
  * Echo's intentionally small message syntax. It is not Markdown: the markers
  * only carry the two semantics that need a distinct reading treatment.
+ * Pass `{ streaming: true }` while rendering an in-flight bubble so unclosed
+ * `*action` and `〔thought` spans adopt their final style immediately without
+ * flashing raw markers or temporarily leaking hidden thoughts.
  */
-export function parseMessage(text = '') {
-  const source = String(text)
+export function parseMessage(text = '', { streaming = false } = {}) {
+  const source = stripControlBlock(String(text), { streaming })
   const parts = []
   let plain = ''
   const flush = () => {
@@ -48,6 +53,15 @@ export function parseMessage(text = '') {
         index = end
         continue
       }
+      if (streaming) {
+        const rest = source.slice(index + 1)
+        // Treat a trailing unclosed `*...` on the active paragraph as an action in progress.
+        if (!/\r?\n\s*\r?\n/.test(rest)) {
+          flush()
+          if (rest) parts.push({ type: 'action', text: rest })
+          break
+        }
+      }
     }
     if (source[index] === '〔') {
       const end = nextThoughtEnd(source, index)
@@ -56,6 +70,12 @@ export function parseMessage(text = '') {
         parts.push({ type: 'thought', text: source.slice(index + 1, end) })
         index = end
         continue
+      }
+      if (streaming) {
+        const rest = source.slice(index + 1)
+        flush()
+        if (rest) parts.push({ type: 'thought', text: rest })
+        break
       }
     }
     plain += source[index]
@@ -109,10 +129,26 @@ function filterMessageParts(parts, keep) {
   return droppedAny ? kept : parts
 }
 
-export function visibleMessageParts(text = '', { showThoughts = true } = {}) {
-  const parts = parseMessage(text)
-  if (showThoughts) return parts
-  return filterMessageParts(parts, part => part.type !== 'thought')
+function trimTrailingStreamNewlines(parts) {
+  if (!parts.length) return parts
+  const next = parts.map(part => ({ ...part }))
+  while (next.length) {
+    const tail = next.at(-1)
+    const trimmed = tail.text.replace(/(?:\r?\n[ \t]*)+$/, '')
+    if (trimmed === tail.text) break
+    if (trimmed) {
+      tail.text = trimmed
+      break
+    }
+    next.pop()
+  }
+  return next
+}
+
+export function visibleMessageParts(text = '', { showThoughts = true, streaming = false } = {}) {
+  const parts = parseMessage(text, { streaming })
+  const visible = showThoughts ? parts : filterMessageParts(parts, part => part.type !== 'thought')
+  return streaming ? trimTrailingStreamNewlines(visible) : visible
 }
 
 export function plainMessageText(text = '', { includeThoughts = true, includeActions = true } = {}) {

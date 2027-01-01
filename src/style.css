@@ -225,7 +225,7 @@ main { flex:1; min-width:0; height:100%; overflow:clip }
 .chat-name { display:flex; align-items:center; min-width:0; margin-right:auto; gap:12px; font-size:17px }
 .chat-name img { width:38px; height:38px }
 .chat-name,.chat-intro { animation:rise .18s var(--ease-out) }
-.messages { min-height:0; flex:1; overflow:auto; overflow-anchor:none }
+.messages { min-height:0; flex:1; overflow:auto; overflow-anchor:none; scrollbar-gutter:stable }
 .message-wrap,.compose-wrap { margin:0 auto; width:min(calc(100% - 56px),790px) }
 .chat-intro { text-align:center; padding:clamp(28px,5vh,60px) 0 42px; overflow-wrap:anywhere }
 .chat-intro img { width:96px; height:96px; border-radius:50%; margin:0 auto 14px }
@@ -234,6 +234,10 @@ main { flex:1; min-width:0; height:100%; overflow:clip }
 .message>img,.message .user-icon { width:37px; height:37px }
 .message .content { min-width:0; max-width:79% }
 .bubble { font-size:15px; line-height:1.8; padding:12px 17px; background:#222429; border-radius:4px 17px 17px; white-space:pre-wrap; overflow-wrap:anywhere; color:#e9eaef }
+.bubble-stack { display:flex; flex-direction:column; gap:6px; align-items:flex-start }
+.from-me .bubble-stack { align-items:flex-end }
+.novel .bubble-stack { display:contents }
+.novel .bubble-stack .bubble + .bubble { margin-top:.45em }
 .bubble em { color:#a4a7b4; font-size:.96em; font-style:normal }
 .message-action,.message-thought { font-family:var(--book-font,'Source Han Serif SC','Songti SC','Noto Serif CJK SC','SimSun',serif); font-size:.94em; letter-spacing:.012em }
 .message-action { color:#a4aab8 }
@@ -255,13 +259,29 @@ main { flex:1; min-width:0; height:100%; overflow:clip }
 .message-buttons button { color:#828792; width:29px; height:29px }
 .message-buttons svg { width:15px; height:15px }
 .message-buttons .copied,.message-buttons button:focus-visible { color:var(--mint); background:#90f1ce12 }
-.message.pending .bubble { animation:rise .17s var(--ease-out) }
-.message.pending .bubble:not(:has(.typing))::after { content:''; display:inline-block; margin-left:4px; height:.95em; width:2px; vertical-align:-.1em; background:var(--mint); border-radius:2px }
-.typing { display:flex; gap:5px; padding:7px 1px }
-.typing i { background:var(--mint); width:6px; height:6px; border-radius:50%; animation:pulse 1s infinite alternate }
-.typing i:nth-child(2) { animation-delay:.25s }
-.typing i:nth-child(3) { animation-delay:.5s }
-@keyframes pulse { from {opacity:.25; transform:translateY(2px)} to {opacity:1; transform:translateY(-2px)} }
+.message.pending .bubble { animation:rise .18s var(--ease-out); min-width:58px; transition:box-shadow .24s ease }
+.stream-caret {
+  display:inline; position:relative; user-select:none; pointer-events:none;
+}
+.stream-caret::after {
+  content:''; position:absolute; left:3px; top:50%; width:2px; height:1em;
+  border-radius:2px; background:var(--mint);
+  box-shadow:0 0 8px color-mix(in srgb,var(--mint) 60%,transparent);
+  transform:translateY(-50%);
+  animation:caret-breathe 1.05s ease-in-out infinite;
+}
+@keyframes caret-breathe {
+  0%,100% { opacity:.95; transform:translateY(-50%) scaleY(1) }
+  50% { opacity:.24; transform:translateY(-50%) scaleY(.88) }
+}
+.typing { display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:6px 2px; min-height:24px }
+.typing i { background:var(--mint); width:6px; height:6px; border-radius:50%; animation:pulse 1.15s cubic-bezier(.45,0,.55,1) infinite }
+.typing i:nth-child(2) { animation-delay:.18s }
+.typing i:nth-child(3) { animation-delay:.36s }
+@keyframes pulse {
+  0%,80%,100% { opacity:.28; transform:translateY(1px) scale(.84) }
+  40% { opacity:1; transform:translateY(-2px) scale(1) }
+}
 .error,.error-box,.danger { color:#ff9caa; font-size:14px; line-height:1.7 }
 .error-box { background:#302124; border-radius:10px; padding:12px 16px; margin:0 auto 18px }
 .error-box button { color:white; margin-left:10px; text-decoration:underline }
@@ -387,11 +407,16 @@ dialog[open]::backdrop,.backdrop { animation:reveal .2s ease-out }
   .container { padding-inline:20px }
   .sidebar { display:none; position:fixed; top:0; left:0; width:min(280px,85vw); z-index:6; padding:0 17px }
   .menu-open .sidebar { display:flex; animation:drawer-in .28s cubic-bezier(.22,1,.36,1); box-shadow:18px 0 48px rgba(3,5,18,.65) }
+  .menu-open.menu-settled .sidebar { animation:none }
+  .menu-settled .backdrop { animation:none }
   .dragging-menu .sidebar { display:flex; animation:none; will-change:transform; box-shadow:18px 0 48px rgba(3,5,18,.65) }
   .dragging-menu .backdrop { display:none }
   .dragging-menu .drag-backdrop {
     display:block; position:fixed; inset:0; z-index:5; pointer-events:none;
     background:#040508b8; opacity:var(--drag-progress,0);
+  }
+  .dragging-menu.dragging-snap .drag-backdrop {
+    transition:opacity var(--snap-ms,220ms) cubic-bezier(.22,1,.36,1);
   }
   main:has(.bottom-nav) { display:flex; flex-direction:column }
   .bottom-nav { position:relative; overflow:clip; display:grid; grid-template-columns:repeat(var(--tabs),minmax(0,1fr)); grid-template-rows:var(--nav-h,51px); flex:none; border-top:1px solid #2c2e34; background:#17191d; padding:3px 6px max(3px,env(safe-area-inset-bottom)) }

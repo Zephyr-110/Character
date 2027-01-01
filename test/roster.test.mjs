@@ -49,7 +49,9 @@ test('each group opening produces independent, attributed, model-ready history',
         group: { ...a.group, members: members.map(m => m.name) },
       }, { kind: 'relay', model: 'test' })
       assert.ok(request.messages[0].content.includes(a.group.scene))
-      assert.deepEqual(JSON.parse(request.messages[1].content), a.messages.map(({speaker, content}) => ({speaker, content})))
+      for (const { speaker, content } of a.messages) {
+        assert.ok(request.messages[1].content.includes(`${speaker}：${content}`))
+      }
     }
     a.group.ids.pop()
     a.messages[0].content = '改写开局'

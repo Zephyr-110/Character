@@ -7,6 +7,9 @@ import { createOwnerAuth, siteOrigin, checkOrigin } from './auth.mjs'
 import { reply } from './chat.mjs'
 import { draw, vectors } from './media.mjs'
 import { ChatError, assertPublicRelay, discoverModels, publicModels, openUserConnections, testConnection } from './connections.mjs'
+import { openWorldStore } from './world-store.mjs'
+import { runGodTurn } from './god-agent.mjs'
+import { roster } from './src/characters.js'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
@@ -65,11 +68,20 @@ async function chat(req, res, path, connections, user) {
   }
 }
 
-export async function createEchoServer({directory=join(root,'.echo-local'), publicOrigin, dev=false, now, assets=join(root,dev?'public':'dist')}={}) {
+export async function createEchoServer({
+  directory = join(root, '.echo-local'),
+  publicOrigin,
+  dev = false,
+  now,
+  assets = join(root, dev ? 'public' : 'dist'),
+  storeOptions = {},
+  godRequest,
+} = {}) {
   const site=siteOrigin(publicOrigin)
   if (dev && site) throw Error('公网不能使用开发服务器，请构建后运行 npm start。')
   const auth=createOwnerAuth(directory,site,now)
   const connections=await openUserConnections(directory)
+  const worlds=openWorldStore(directory, { now, ...storeOptions })
   const vite = dev ? await (await import('vite')).createServer({
     root, server: { middlewareMode: true, hmr: { host: '127.0.0.1' },
       fs:{ deny:['.env','.env.*','*.{crt,pem}','**/.git/**','**/.echo-local/**'] } }, appType: 'spa',
@@ -82,10 +94,14 @@ export async function createEchoServer({directory=join(root,'.echo-local'), publ
     if (site) res.setHeader('Strict-Transport-Security','max-age=31536000')
     try {
       checkOrigin(req,site)
-      let path
-      try { path=new URL(req.url,'http://localhost').pathname }
+      let url, path
+      try {
+        url=new URL(req.url,'http://localhost')
+        path=url.pathname
+      }
       catch { throw new ChatError('无效的请求地址。',400) }
-      const get=req.method==='GET', post=req.method==='POST', head=req.method==='HEAD'
+      const get=req.method==='GET', post=req.method==='POST', put=req.method==='PUT',
+        patch=req.method==='PATCH', del=req.method==='DELETE', head=req.method==='HEAD'
       if (path==='/api/session' && get) {
         const current=await auth.session(req,res)
         res.setHeader('X-Echo-API','3')
@@ -167,6 +183,160 @@ export async function createEchoServer({directory=join(root,'.echo-local'), publ
         const store=await connections.forUser(signedIn)
         return await chat(req,res,path,store,signedIn)
       }
+
+      // ---- Unified SQLite World, Sync, Art, Backup & God Agent APIs ----
+      if (path==='/api/sync' && get) {
+        const activeWorldId = url.searchParams.get('worldId') || ''
+        return json(res, worlds.getSyncSnapshot(signedIn, { activeWorldId }))
+      }
+      if (path==='/api/prefs' && (put || post)) {
+        const input = await body(req, 1024 * 1024)
+        return json(res, worlds.savePrefs(signedIn, input, { expectedRevision: input.expectedRevision }))
+      }
+      if (path==='/api/templates' && post) {
+        return json(res, worlds.upsertTemplate(signedIn, await body(req, 2 * 1024 * 1024)))
+      }
+      const tplMatch = path.match(/^\/api\/templates\/([^/]+)$/)
+      if (tplMatch && del) {
+        return json(res, worlds.deleteTemplate(signedIn, decodeURIComponent(tplMatch[1])))
+      }
+      if (path==='/api/worlds' && get) {
+        return json(res, worlds.listWorldSummaries(signedIn))
+      }
+      if (path==='/api/worlds' && post) {
+        return json(res, worlds.createWorld(signedIn, await body(req, 4 * 1024 * 1024)), 201)
+      }
+      if (path==='/api/worlds/import' && post) {
+        const input = await body(req, 4 * 1024 * 1024)
+        return json(res, worlds.importWorldPack(signedIn, input.pack ?? input), 201)
+      }
+      const worldIdMatch = path.match(/^\/api\/worlds\/([^/]+)$/)
+      if (worldIdMatch && get) {
+        return json(res, worlds.getWorld(signedIn, decodeURIComponent(worldIdMatch[1])))
+      }
+      if (worldIdMatch && del) {
+        return json(res, worlds.deleteWorld(signedIn, decodeURIComponent(worldIdMatch[1])))
+      }
+      const worldOpsMatch = path.match(/^\/api\/worlds\/([^/]+)\/ops$/)
+      if (worldOpsMatch && post) {
+        const input = await body(req, 2 * 1024 * 1024)
+        return json(res, worlds.applyWorldOps(signedIn, decodeURIComponent(worldOpsMatch[1]), input.ops, { expectedRevision: input.expectedRevision }))
+      }
+      const dirClearMatch = path.match(/^\/api\/worlds\/([^/]+)\/director\/clear$/)
+      if (dirClearMatch && post) {
+        return json(res, worlds.clearDirectorHistory(signedIn, decodeURIComponent(dirClearMatch[1])))
+      }
+      const godMatch = path.match(/^\/api\/worlds\/([^/]+)\/god$/)
+      if (godMatch && post) {
+        const worldId = decodeURIComponent(godMatch[1])
+        const activeForUser = userBusy.get(signedIn.userId) || 0
+        if (busy >= 8 || activeForUser >= 4) throw new ChatError('正在生成的回复太多，请稍后重试。', 429)
+        busy++
+        userBusy.set(signedIn.userId, activeForUser + 1)
+        const ctl = new AbortController()
+        res.once('close', () => ctl.abort())
+        const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(90000)])
+        try {
+          const input = await body(req, 512 * 1024)
+          const userMessage = typeof input.message === 'string' ? input.message.trim() : ''
+          if (!userMessage) throw new ChatError('请输入想对上帝助手说的话。', 400)
+          const world = worlds.getWorld(signedIn, worldId)
+          const prefs = worlds.getPrefs(signedIn)
+          const store = await connections.forUser(signedIn)
+          const allProviders = store.all()
+          const provider = allProviders.find(p => p.id === (input.provider || prefs.provider))
+            || allProviders.find(p => p.purpose === 'text')
+          if (provider && signedIn.role !== 'owner' && provider.kind === 'relay') {
+            await assertPublicRelay(provider.base)
+          }
+          const result = await runGodTurn({
+            world,
+            userMessage,
+            nickname: prefs.nickname || signedIn.username || '玩家',
+            discussOnly: Boolean(input.discussOnly),
+            provider,
+            signal,
+            request: godRequest || fetch,
+          })
+          let applied = []
+          let opError = ''
+          if (result.safeOps.length) {
+            try {
+              const resOps = worlds.applyWorldOps(signedIn, worldId, result.safeOps)
+              applied = resOps.applied
+            } catch (err) {
+              opError = err instanceof ChatError ? err.message : '部分修改未能自动应用，请手动调整。'
+            }
+          }
+          const latestWorld = worlds.appendDirectorExchange(signedIn, worldId, {
+            userContent: userMessage,
+            assistantContent: result.reply,
+            sceneId: input.sceneId || world.activeSceneId,
+          })
+          return json(res, {
+            reply: result.reply,
+            applied,
+            opError,
+            pendingConfirmOps: result.confirmOps,
+            suggestRegenerate: result.suggestRegenerate,
+            world: latestWorld,
+          })
+        } finally {
+          busy--
+          const next = (userBusy.get(signedIn.userId) || 1) - 1
+          if (next <= 0) userBusy.delete(signedIn.userId)
+          else userBusy.set(signedIn.userId, next)
+        }
+      }
+      const sceneActionMatch = path.match(/^\/api\/worlds\/([^/]+)\/scenes\/([^/]+)\/(turn|undo|replace-last|restore-version)$/)
+      if (sceneActionMatch && post) {
+        const worldId = decodeURIComponent(sceneActionMatch[1])
+        const sceneId = decodeURIComponent(sceneActionMatch[2])
+        const action = sceneActionMatch[3]
+        const input = await body(req, 2 * 1024 * 1024)
+        if (action === 'turn') return json(res, worlds.commitTurn(signedIn, worldId, sceneId, input))
+        if (action === 'undo') return json(res, worlds.undoLastTurn(signedIn, worldId, sceneId))
+        if (action === 'replace-last') return json(res, worlds.replaceLastAssistant(signedIn, worldId, sceneId, input))
+        if (action === 'restore-version') return json(res, worlds.restoreLastVersion(signedIn, worldId, sceneId))
+      }
+      if (path==='/api/art' && get) {
+        return json(res, worlds.listArt(signedIn, {
+          worldId: url.searchParams.get('worldId') || undefined,
+          sceneId: url.searchParams.get('sceneId') || undefined,
+          ownerId: url.searchParams.get('ownerId') || undefined,
+        }))
+      }
+      if (path==='/api/art' && post) {
+        return json(res, worlds.saveArt(signedIn, await body(req, 15 * 1024 * 1024)), 201)
+      }
+      const artImgMatch = path.match(/^\/api\/art\/([^/]+)\/image$/)
+      if (artImgMatch && (get || head)) {
+        const { mime, bytes } = worlds.readArtBinary(signedIn, decodeURIComponent(artImgMatch[1]))
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Content-Length': bytes.length,
+          'Cache-Control': 'private, max-age=31536000, immutable',
+        })
+        return res.end(head ? undefined : bytes)
+      }
+      const artIdMatch = path.match(/^\/api\/art\/([^/]+)$/)
+      if (artIdMatch && patch) {
+        return json(res, worlds.updateArt(signedIn, decodeURIComponent(artIdMatch[1]), await body(req, 4096)))
+      }
+      if (artIdMatch && del) {
+        return json(res, worlds.deleteArt(signedIn, decodeURIComponent(artIdMatch[1])))
+      }
+      if (path==='/api/backup' && get) {
+        return json(res, worlds.exportBackup(signedIn))
+      }
+      if (path==='/api/backup/import' && post) {
+        return json(res, worlds.importBackup(signedIn, await body(req, 48 * 1024 * 1024), roster))
+      }
+      if (path==='/api/migrate-legacy' && post) {
+        return json(res, worlds.migrateLegacyBundle(signedIn, await body(req, 48 * 1024 * 1024), roster))
+      }
+      if (path.startsWith('/api/')) return json(res, { error: '未找到接口。' }, 404)
+
       if (!get && !head) return json(res,{},405)
       if (vite && signedIn) return vite.middlewares(req,res)
       res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'")
@@ -183,6 +353,7 @@ export async function createEchoServer({directory=join(root,'.echo-local'), publ
       json(res,{error:'未找到资源。'},e.code==='ENOENT'?404:500)
     }
   })
+  server.once('close',()=>worlds.close())
   if (vite) server.once('close',()=>vite.close())
   return server
 }
