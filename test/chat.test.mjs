@@ -16,10 +16,14 @@ test('only user-configured profiles can be selected, never environment keys', as
 test('each role has a system prompt, without serializing images or credentials', () => {
   for (const character of roster) {
     const data = prepare({ ...input, character }, provider)
-    assert.ok(data.messages[0].content.includes(character.name))
-    assert.ok(data.messages[0].content.includes(input.nickname))
-    assert.ok(data.messages[0].content.includes('〔〕'))
-    assert.ok(data.messages[0].content.includes('思维链'))
+    const sys = data.messages[0].content
+    assert.ok(sys.includes(character.name))
+    assert.ok(sys.includes(input.nickname))
+    assert.ok(sys.includes('〔〕'))
+    assert.ok(sys.includes('思维链'))
+    assert.ok(sys.includes('独立旁白'))
+    assert.ok(sys.includes('不要连续两轮出现'))
+    assert.ok(sys.includes('普通闲聊优先只写台词'))
     assert.ok(!JSON.stringify(data).includes(character.image))
     assert.ok(!JSON.stringify(data).includes(provider.key))
     assert.equal(data.messages.at(-1).content, '晚上好')

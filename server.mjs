@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createOwnerAuth, siteOrigin, checkOrigin } from './auth.mjs'
 import { reply } from './chat.mjs'
 import { draw, vectors } from './media.mjs'
-import { ChatError, assertPublicRelay, publicModels, openUserConnections } from './connections.mjs'
+import { ChatError, assertPublicRelay, discoverModels, publicModels, openUserConnections, testConnection } from './connections.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
@@ -113,7 +113,9 @@ export async function createEchoServer({directory=join(root,'.echo-local'), publ
       // the SPA, Vite, provider management or any metered operation.
       // Login art is a small set of low-res public thumbnails; full portraits
       // under /portraits stay behind the session check.
-      const loginAsset=['/owner.js','/owner.css','/echo.svg'].includes(path) || /^\/login-art\/[a-z0-9-]+\.webp$/.test(path)
+      const loginAsset=['/owner.js','/owner.css','/echo.svg'].includes(path) ||
+        /^\/login\/[a-z0-9-]+\.js$/.test(path) ||
+        /^\/login-art\/[a-z0-9-]+\.webp$/.test(path)
       const home=path==='/' || path==='/index.html'
       const signedIn=!loginAsset && await auth.session(req,res)
       if (!signedIn && !((get || head) && (loginAsset || home))) {
@@ -148,6 +150,18 @@ export async function createEchoServer({directory=join(root,'.echo-local'), publ
       if (path==='/api/models' && post) {
         const store=await connections.forUser(signedIn)
         return json(res, await store.change(await body(req)))
+      }
+      if ((path==='/api/models/test' || path==='/api/models/discover') && post) {
+        const store=await connections.forUser(signedIn)
+        const ctl=new AbortController()
+        res.once('close',()=>ctl.abort())
+        const signal=AbortSignal.any([ctl.signal, AbortSignal.timeout(15000)])
+        const input=await body(req, 32*1024)
+        const options={ allowLocal:signedIn.role==='owner', signal }
+        const result=path==='/api/models/test'
+          ? await testConnection(input, store.all(), options)
+          : await discoverModels(input, store.all(), options)
+        return json(res, result)
       }
       if (['/api/chat','/api/image','/api/vectors'].includes(path) && post) {
         const store=await connections.forUser(signedIn)

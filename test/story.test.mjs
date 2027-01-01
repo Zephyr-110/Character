@@ -117,14 +117,21 @@ test('director only selects present roles once and limits a smart turn to two sp
 })
 
 test('a scene prompt stops at the selected message and uses appearances, not full personas',()=>{
+  const formattedMessages = messages.map((m, i) => i === 6
+    ? { ...m, content: '*她撑开黑伞。*\n片段 7\n〔其实不想让你淋雨。〕' }
+    : m)
   const cast={name:'测试群',members:[{...role,appearance:'银色短发'},roster[1]]}
-  const prompt=scenePrompt({messages,story,group:{scene:'海边'}},cast,6,{artStyle:'水彩'})
+  const prompt=scenePrompt({messages:formattedMessages,story,group:{scene:'海边'}},cast,6,{artStyle:'水彩'})
   assert.match(prompt,/水彩/)
   assert.match(prompt,/银色短发/)
   assert.match(prompt,/海边/)
+  assert.match(prompt,/她撑开黑伞。/)
   assert.match(prompt,/片段 7/)
+  assert.doesNotMatch(prompt,/\*|〔|〕|其实不想让你淋雨/)
   assert.doesNotMatch(prompt,/片段 8|钟楼|谜底/)
   assert(!prompt.includes(role.persona))
+  assert(changeOfScene([{content:'*他推开木门。*'}]))
+  assert(!changeOfScene([{content:'〔明天再去推开那扇门〕'}]))
   assert(changeOfScene([{content:'次日清晨'}]))
   assert(!changeOfScene([{content:'早上好'}]))
 })

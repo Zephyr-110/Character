@@ -10,6 +10,9 @@ import { Conversation } from './conversation'
 import { Worlds } from './worlds'
 import { newIsland, islandPath, residents, chatId } from './island'
 import { api, watchSession } from './session'
+import { readingSettings } from './reading.js'
+import { initBackRouter, navigateBack, navigateRoute, normalizeRoute, useBackOverlay } from './back-stack.js'
+import { useMobileGestures } from './gestures.js'
 import './style.css'
 import './studio.css'
 import './reading.css'
@@ -20,12 +23,15 @@ function App({initial,initialModels,user}) {
   const [data, setData] = useState(initial)
   const latest = useRef(data)
   const [models, setModels] = useState(initialModels)
-  const [path, setPath] = useState(location.hash.slice(1))
+  const [path, setPath] = useState(() => normalizeRoute(location.hash))
+  const pathRef = useRef(path)
+  pathRef.current = path
   const [dialog, setDialog] = useState(null)
   const [reauthNeeded, setReauthNeeded] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [mobile, setMobile] = useState(false)
   const [storageWarning, warn] = useState(false)
+  const appRef = useRef(null)
   const queryRef = useRef(null)
   const previous = useRef(null)
   const fromRole = useRef(null)
@@ -85,13 +91,23 @@ function App({initial,initialModels,user}) {
   }, [page, path])
   const currentModel = models.find(m => m.purpose === 'text' && m.id === data.provider)
 
+  useBackOverlay(mobile, () => setMobile(false))
+  useMobileGestures({
+    appRef,
+    mainRef: main,
+    page,
+    enabled: !active && !visiting && !dialog && !reauthNeeded,
+    mobileOpen: mobile,
+    setMobile,
+    onSwitchTab: target => go(target),
+  })
+
   useEffect(() => {
-    let current = location.hash
-    const route = () => {
-      if (!allowDiscard()) { history.replaceState(null,'',current || location.pathname); return }
-      current = location.hash
-      setPath(current.slice(1)); setMobile(false); setDialog(null)
-    }
+    const unlisten = initBackRouter(next => {
+      setPath(next)
+      setMobile(false)
+      setDialog(null)
+    })
     const leaving = e => {
       if (!document.querySelector('dialog[open][data-dirty],.room[aria-busy=true]') && !pending.current && !blocked.current) return
       e.preventDefault(); e.returnValue = ''
@@ -104,9 +120,8 @@ function App({initial,initialModels,user}) {
         e.preventDefault(); setMobile(false); queryRef.current.focus(); queryRef.current.select()
       }
     }
-    window.addEventListener('hashchange', route)
     window.addEventListener('keydown', keys)
-    return () => { window.removeEventListener('beforeunload',leaving); window.removeEventListener('hashchange', route); window.removeEventListener('keydown', keys) }
+    return () => { unlisten(); window.removeEventListener('beforeunload', leaving); window.removeEventListener('keydown', keys) }
   }, [])
   useEffect(() => { document.title = `${active?.name || visiting?.name || (page==='worlds'?'回灯岛':'角色聊天')} · Echo` }, [active,visiting,page])
 
@@ -183,7 +198,14 @@ function App({initial,initialModels,user}) {
   function go(route, hit=null) {
     setSearchHit(hit)
     setMobile(false); setDialog(null)
-    location.hash = route
+    const target = navigateRoute(pathRef.current, route)
+    setPath(target)
+  }
+  function goBack(fallback) {
+    setSearchHit(null)
+    setMobile(false); setDialog(null)
+    const replaced = navigateBack(fallback)
+    if (replaced !== null) setPath(replaced)
   }
   function openThread(id, query) {
     if (page !== 'chat') { previous.current = page; fromRole.current = null }
@@ -199,8 +221,10 @@ function App({initial,initialModels,user}) {
     addThread(t)
   }
   function back() {
-    if (fromRole.current?.id === thread.id) go(fromRole.current.returnTo)
-    else go(previous.current || (thread.group ? 'groups' : 'chats'))
+    const fallback = fromRole.current?.id === thread.id
+      ? fromRole.current.returnTo
+      : (previous.current || (thread.group ? 'groups' : 'chats'))
+    goBack(fallback)
   }
   function openChat(c, fresh = false) {
     const empty = [...previews.values()].find(t => t.owner === c.id)
@@ -260,13 +284,13 @@ function App({initial,initialModels,user}) {
   const common = { page, data, go, characters, modal, openChat, openThread, favorite, toggle, collapsed }
   const deletingRole = dialog?.kind === 'deleteRole'
 
-  return <div className={`app ${collapsed ? 'collapsed' : ''} ${mobile ? 'menu-open' : ''}`}>
+  return <div ref={appRef} className={`app ${collapsed ? 'collapsed' : ''} ${mobile ? 'menu-open' : ''}`}>
     <Sidebar {...common} current={thread?.id} mobile={mobile}/>
     <main ref={main}>{active ? <Conversation key={thread.id} previewOnly={previews.has(thread.id)} savingPaused={blocked.current}
       searchQuery={searchHit?.id === thread.id ? searchHit.query : ''} clearSearch={() => setSearchHit(null)} {...{ thread, c:active, data, currentModel, update, favorite, modal, branch, models, drafts, back, startScenario }}
       saveReading={reading => commit({ reading })} newChat={() => openChat(active, true)}/> :
       page==='worlds' ? <Worlds key={island.run+path} save={island} change={updateIsland} savingPaused={blocked.current}
-        {...{visiting,go,modal,data,models,currentModel,drafts,toggle,collapsed}} saveReading={reading => commit({reading})}/> :
+        {...{visiting,go,goBack,modal,data,models,currentModel,drafts,toggle,collapsed}} saveReading={reading => commit({reading})}/> :
       <Discover key={page} {...common} views={views} queryRef={queryRef} startScenario={startScenario}/>}
       {!active && !visiting && <MobileNav page={page} go={go}/>}
     </main>
@@ -294,6 +318,7 @@ function App({initial,initialModels,user}) {
     }}/>}
     {['deleteThread','rename'].includes(dialog?.kind) && <ThreadDialog
       thread={data.threads.find(t=>t.id===dialog.id)} characters={characters} close={close} remove={remove}
+      showThoughts={readingSettings(data.reading).showThoughts}
       rename={dialog.kind==='rename' ? title=>{
         commit({threads:latest.current.threads.map(t=>t.id===dialog.id?{...t,title}:t)})
         close()

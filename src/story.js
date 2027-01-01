@@ -1,4 +1,5 @@
 import { post,streamText,storePicture } from './storage.js'
+import { plainMessageText, previewMessageText } from './message-format.js'
 
 export const narrator={id:'narrator',name:'旁白'}
 export function storyOf(t) {
@@ -32,7 +33,10 @@ const parse=s=>{
   try {return JSON.parse(s.slice(s.indexOf('{'),s.lastIndexOf('}')+1))}
   catch {throw Error('模型返回的格式不完整，请重试。')}
 }
-const lines=(messages,name)=>messages.map(m=>`${m.role==='user'?'用户':m.speaker || name}：${m.content}`).join('\n')
+const lines=(messages,name,options)=>messages.map(m=>{
+  const text=plainMessageText(m.content,options).trim()
+  return text ? `${m.role==='user'?'用户':m.speaker || name}：${text}` : ''
+}).filter(Boolean).join('\n')
 const task=(provider,task,source,signal,update)=>{
   if(!provider) throw Error('请先在个人设置中配置文本模型。')
   return streamText({provider,task,source},signal,update)
@@ -85,7 +89,7 @@ export function rank(notes,query,scores,limit=5) {
 }
 
 export async function recall(story,messages,data,signal,warn) {
-  const query=messages.slice(-3).map(m=>m.content).join(' ').slice(-1000)
+  const query=messages.slice(-3).map(m=>previewMessageText(m.content)).join(' ').slice(-1000)
   const candidates=story.notes.filter(n=>!n.locked)
   const preselected=rank(candidates,query,undefined,64)
   let selected=preselected.slice(0,5)
@@ -117,14 +121,14 @@ export function narrate(c,messages,context,data,signal,update) {
 }
 
 export function changeOfScene(messages) {
-  return /次日|翌日|第二天|转眼间|数日后|几天后|夜幕降临|天亮了|镜头切换|场景切换|来到(?:了)?|抵达(?:了)?|走进(?:了)?|推开.{0,8}门/.test(messages.map(m=>m.content).join(' '))
+  return /次日|翌日|第二天|转眼间|数日后|几天后|夜幕降临|天亮了|镜头切换|场景切换|来到(?:了)?|抵达(?:了)?|走进(?:了)?|推开.{0,8}门/.test(messages.map(m=>plainMessageText(m.content,{includeThoughts:false})).join(' '))
 }
 export function scenePrompt(thread,c,at,data) {
   const cast=c.members || [c]
   const story=storyAt(thread,at+1)
   return [`${data.artStyle || '日系动画，细腻光影，电影感构图'}。用单幅插画描绘最后一幕，不要文字或字幕。`,
     `可出场角色：${cast.map(m=>`${m.name}（${m.appearance || m.subtitle}）`).join('、')}`,
-    thread.group?.scene,story.scene,lines(thread.messages.slice(Math.max(0,at-5),at+1),c.name).slice(-1800)].filter(Boolean).join('\n')
+    thread.group?.scene,story.scene,lines(thread.messages.slice(Math.max(0,at-5),at+1),c.name,{includeThoughts:false}).slice(-1800)].filter(Boolean).join('\n')
 }
 export const refine=(data,prompt,signal)=>task(data.promptProvider||data.provider,'prompt',prompt,signal)
 

@@ -78,6 +78,13 @@ test('uninitialized site is locked: only the sign-in shell is public; no online 
   assert.match((await send('/')).text, /Echo · 角色聊天/)
   assert.equal((await send('/', { method: 'HEAD' })).text, '')
   assert.equal((await send('/owner.css')).status, 200)
+  assert.equal((await send('/owner.js')).status, 200)
+  for (const mod of ['/login/auth.js', '/login/gallery.js', '/login/motion.js', '/login/validation.js']) {
+    assert.equal((await send(mod)).status, 200, mod)
+  }
+  for (const bad of ['/login/../owner.json', '/login/missing.js', '/login/auth.mjs']) {
+    assert.notEqual((await send(bad)).status, 200, bad)
+  }
   assert.equal((await send('/login-art/mio.webp')).status, 200)
   for (const path of ['/login-art/../portraits/mio.webp', '/login-art/missing.webp', '/login-art/mio.png']) {
     assert.notEqual((await send(path)).status, 200, path)
@@ -85,7 +92,7 @@ test('uninitialized site is locked: only the sign-in shell is public; no online 
   assert.equal((await send('/api/session')).json().configured, false)
   assert.equal((await send('/api/login', { body: credentials() })).status, 503)
   assert.equal((await send('/api/register', { body: { code: 'ECHO-AAAA-BBBB-CCCC', username: 'alice', password: 'password123' } })).status, 503)
-  for (const path of ['/api/reset', '/api/chat', '/api/image', '/api/vectors', '/api/models', '/api/admin/invites', '/api/admin/users']) {
+  for (const path of ['/api/reset', '/api/chat', '/api/image', '/api/vectors', '/api/models', '/api/models/test', '/api/models/discover', '/api/admin/invites', '/api/admin/users']) {
     assert.equal((await send(path, { body: {} })).status, 401, path)
   }
   for (const path of ['/api/models', '/assets/app.js', '/portraits/mio.webp', '/.echo-local/owner.json']) {

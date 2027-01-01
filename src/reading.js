@@ -1,3 +1,7 @@
+import { speechModes } from './message-format.js'
+
+export { speechModes }
+
 // Only display preferences are stored. The colors themselves come from local portraits.
 export const palettes = [
   { id:'avatar', name:'跟随头像' },
@@ -30,6 +34,8 @@ export function readingSettings(value) {
     scenery: scenery.find(s => s.id === value?.scenery)?.id ?? 'harbor',
     background: Number.isInteger(value?.background) && value.background >= 0 && value.background <= 60 ? value.background : 35,
     motion: value?.motion !== false,
+    showThoughts: value?.showThoughts !== false,
+    speechMode: speechModes.some(m => m.id === value?.speechMode) ? value.speechMode : 'dialogue',
   }
 }
 

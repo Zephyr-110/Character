@@ -95,8 +95,12 @@ test('regeneration cycles through bounded, flat versions without sending them to
 })
 
 test('history returns message positions, not the final line, using literal case-insensitive text',()=>{
-  const messages = Array.from({length:61},(_,i)=>({content:i===7||i===49?'*Echo[1]*':'其他'}))
+  const messages = Array.from({length:61},(_,i)=>({content:i===7||i===49?'*Echo[1]*〔秘密线索〕':'其他'}))
   assert.deepEqual(messageHits(messages,' ECHO[1] '),[7,49])
+  assert.deepEqual(messageHits(messages,'*'),[])
+  assert.deepEqual(messageHits(messages,'〔'),[])
+  assert.deepEqual(messageHits(messages,'秘密线索'),[7,49])
+  assert.deepEqual(messageHits(messages,'秘密线索',{includeThoughts:false}),[])
   assert.deepEqual(messageHits(messages,' '),[])
   assert.deepEqual(messageHits(messages,'未找到'),[])
 })

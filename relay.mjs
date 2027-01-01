@@ -33,5 +33,24 @@ export function normalizeRelay(value, { allowLocal = true } = {}) {
     return null
   }
   const path = url.pathname.replace(/\/+$/, '')
-  return url.origin + (path ? path.replace(/\/(?:chat\/completions|images\/(?:edits|generations)|embeddings)$/, '') : '/v1')
+  return url.origin + (path ? path.replace(/\/(?:chat\/completions|images\/(?:edits|generations)|embeddings|models)$/, '') : '/v1')
+}
+
+export function relayEndpoint(base, purpose = 'text') {
+  if (!base) return ''
+  const suffix = purpose === 'image' ? '/images/generations'
+    : purpose === 'vector' ? '/embeddings'
+    : '/chat/completions'
+  return `${base}${suffix}`
+}
+
+export function sanitizeApiKey(raw) {
+  const original = String(raw ?? '')
+  const unwrap = s => ((s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith("'") && s.endsWith("'")) ||
+    (s.startsWith('`') && s.endsWith('`'))) ? s.slice(1, -1).trim() : s
+  let cleaned = unwrap(original.trim())
+  cleaned = cleaned.replace(/^authorization\s*:\s*/i, '').replace(/^bearer[\s:]+/i, '').trim()
+  cleaned = unwrap(cleaned).replace(/[\r\n\t]+/g, '')
+  return { value: cleaned, changed: cleaned !== original && cleaned.length > 0 }
 }

@@ -5,10 +5,12 @@ import { ArrowRight, BookOpen, Eye, ChevronLeft, ChevronRight, Compass, Dices, E
 import { categories, roster } from './characters'
 import { useCarousel, wrap } from './carousel'
 import { useDrawer } from './drawer'
+import { useScrollReveal } from './reveal.js'
 import { readingSettings } from './reading.js'
 import { SceneryLayer } from './scenery.jsx'
 import { scenarios } from './scenarios'
 import { chatProfile, preview } from './storage'
+import { plainMessageText, previewMessageText, speechMessageText } from './message-format.js'
 
 const categoryIcons = { '全部':LayoutGrid, '新面孔':Sparkles, '日常陪伴':Coffee, '奇幻冒险':Orbit, '心动剧情':Heart, '悬疑推理':Search, '游戏搭子':Gamepad2 }
 function Category({value}) {
@@ -64,9 +66,11 @@ export function HeartBtn({ c, favorites, favorite }) {
 
 export function Sidebar({ page, go, modal, characters, data, current, openChat, openThread, toggle, mobile }) {
   const recent = data.threads.slice(0, 6)
+  const includeThoughts = readingSettings(data.reading).showThoughts
   const drawer = useDrawer(mobile,'(max-width:780px)',toggle)
   return <>
     {mobile && <button className="backdrop mobile-only" onClick={toggle} aria-label="关闭侧栏" />}
+    <span className="drag-backdrop mobile-only" aria-hidden="true"/>
     <aside ref={drawer} className="sidebar" role={mobile?'dialog':undefined} aria-label="导航" aria-modal={mobile || undefined}>
       <div className="brand-row">
         <button className="brand" onClick={() => go('home')}><img src="/echo.svg" alt=""/>Echo</button>
@@ -82,7 +86,7 @@ export function Sidebar({ page, go, modal, characters, data, current, openChat, 
         {recent.length ? recent.map(t => {
           const c = chatProfile(t,characters)
           return <button key={t.id} className={`side-person ${t.id === current ? 'selected' : ''}`} onClick={() => openThread(t.id)}>
-            <Portrait c={c}/><span>{t.title || c.name}<small>{preview(t)}</small></span></button>
+            <Portrait c={c}/><span>{t.title || c.name}<small>{preview(t, { includeThoughts })}</small></span></button>
         }) : [roster[0], roster[3], roster[2], roster[4], roster[1]].map(c =>
           <button key={c.id} className="side-person" onClick={() => openChat(c)}>
             <Portrait c={c}/><span>{c.name}</span><ArrowUpRight size={15}/></button>)}
@@ -170,8 +174,8 @@ function Feature({ openChat, index, setIndex, data, modal }) {
 }
 
 function Card({ c, openChat, favorites, favorite, edit, inspect, order }) {
-  const line = c.quote || c.greeting.replace(/\*[^*\n]+\*/g,'').trim().split('\n')[0]
-  return <article className="card" style={{'--order':Math.min(order,7)}}>
+  const line = c.quote || (speechMessageText(c.greeting) || previewMessageText(c.greeting)).split('\n')[0]
+  return <article className="card" data-reveal="" style={{'--order':Math.min(order,7)}}>
     <button className="card-main" onClick={() => openChat(c)} aria-label={`与${c.name}聊天`}>
       <Portrait c={c} loading="lazy"/>
       <span className="card-info"><strong>{c.name}</strong><ArrowUpRight size={18}/><span>{c.subtitle}</span>
@@ -184,10 +188,10 @@ function Card({ c, openChat, favorites, favorite, edit, inspect, order }) {
   </article>
 }
 
-const matches = (c, q) => [c.name, c.subtitle, c.greeting, ...c.tags].join(' ').toLowerCase().includes(q)
+const matches = (c, q) => [c.name, c.subtitle, plainMessageText(c.greeting), ...c.tags].join(' ').toLowerCase().includes(q)
 
 export function ScenarioCard({ script, startScenario, disabled }) {
-  return <button className="scenario-card" aria-label={`开新局：${script.name}`} disabled={disabled} onClick={() => startScenario(script)}>
+  return <button className="scenario-card" data-reveal="" aria-label={`开新局：${script.name}`} disabled={disabled} onClick={() => startScenario(script)}>
     <span className="scenario-art">{script.cast.map(({ character }) => <Portrait key={character.id} c={character} loading="lazy"/>)}</span>
     <span className="scenario-title">{script.name}<small>{script.genre}</small></span>
     <span className="scenario-hook">{script.hook}</span>
@@ -199,7 +203,7 @@ function ScenarioShelf({ items, startScenario, createGroup }) {
   return <div className="scenario-shelf">
     <div className="scenario-grid">
       {items.map(script => <ScenarioCard key={script.name} {...{ script, startScenario }}/>)}
-      {createGroup && <button className="scenario-card free-group" onClick={createGroup} aria-label="发起群聊">
+      {createGroup && <button className="scenario-card free-group" data-reveal="" onClick={createGroup} aria-label="发起群聊">
         <Plus size={22}/><strong>发起群聊</strong><span>自选 2–6 位角色，写下你的开场。</span>
       </button>}
     </div>
@@ -246,10 +250,12 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
   const visible = list.filter(c => (!q || matches(c, q)) && (tag === '新面孔' ? c.isNew : tag === '全部' || c.tags.includes(tag)))
   const scripts = groups ? scenarios.filter(s => [s.name, s.genre, s.hook, s.scene].join(' ').toLowerCase().includes(q) ||
     s.cast.some(({ character }) => matches(character, q))) : []
+  const appearance = readingSettings(data.reading)
+  const includeThoughts = appearance.showThoughts
   // Only history pages search messages. Reuse the first hit for the preview.
   const profiles = useMemo(() => history ? data.threads.filter(t => !groups || t.group)
     .map(t => ({ t, c:chatProfile(t,characters) })) : [], [history, groups, data.threads, characters])
-  const chats = q ? profiles.map(({ t, c }) => ({ t, c, hit:t.messages.find(m => m.content.toLowerCase().includes(q)) }))
+  const chats = q ? profiles.map(({ t, c }) => ({ t, c, hit:t.messages.find(m => plainMessageText(m.content, { includeThoughts }).toLowerCase().includes(q)) }))
     .filter(({ t, c, hit }) => hit || t.title?.toLowerCase().includes(q) || matches(c, q) || t.group?.scene?.toLowerCase().includes(q)) : profiles
   // Search both shelves. When only one has matches, show it without losing the user's tab.
   const onlyOneShelf = q && (!scripts.length || !chats.length)
@@ -277,8 +283,8 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
     }
     setOrder(next); setBatch(n=>n+1)
   }
-  const appearance = readingSettings(data.reading)
   const browseScene = appearance.scenery === 'plain' ? 'harbor' : appearance.scenery
+  useScrollReveal(browse, `${page}:${tag}:${batch}:${groupTab}:${q}:${visible.length}:${chats.length}:${scripts.length}`)
   // Keep the sky visible until the sticky controls overlap the scrolling cards.
   return <div className="browse-shell"><SceneryLayer scene={browseScene} active={appearance.motion} variant="browse"/><div className="browse" ref={browse}
     onScroll={e => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 0)}><div className="container">
@@ -332,9 +338,9 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
       <button className="primary" onClick={() => { if (q) { search(''); setTag('全部'); if (filters.current) filters.current.scrollLeft = 0 } else if (groups) switchTab('scripts'); else if (page === 'mine') modal({ kind: 'edit' }); else go('home') }}>
         {q ? '清空筛选' : groups ? '挑选剧本' : page === 'mine' ? '创建角色' : '发现角色'}<ArrowRight size={16}/></button>
     </div> : history ? !showScripts && <div className="thread-list">{chats.map(({ t, c, hit }) =>
-      <div className="thread" key={t.id}>
+      <div className="thread" data-reveal="" key={t.id}>
         <button onClick={() => openThread(t.id,hit && q)}><Portrait c={c}/><span><b>{t.title || c.name}{t.branch && <i className="group-count">{t.branch}</i>}{t.group && <i className="group-count">群聊 · {c.members.length} 位角色</i>}</b>
-          <small>{t.title && c.name+' · '}{hit ? <HitPreview text={hit.content} query={q}/> : preview(t)}</small></span>
+          <small>{t.title && c.name+' · '}{hit ? <HitPreview text={previewMessageText(hit.content, { includeThoughts })} query={q}/> : preview(t, { includeThoughts })}</small></span>
           <time><Clock3 size={14}/>{formatThreadTime(t.time)}</time>
         </button><IconBtn label={'重命名与'+c.name+'的对话'} onClick={()=>modal({kind:'rename',id:t.id})}><Pencil size={16}/></IconBtn>
         <IconBtn label={`删除与${c.name}的对话`} onClick={() => modal({ kind:'deleteThread', id:t.id })}><Trash2 size={17}/></IconBtn>
@@ -345,5 +351,6 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
 
 function HitPreview({text,query}) {
   const i=text.toLowerCase().indexOf(query)
+  if (i < 0) return text
   return <>{i>6?'…':''}{text.slice(Math.max(0,i-6),i)}<mark>{text.slice(i,i+query.length)}</mark>{text.slice(i+query.length)}</>
 }

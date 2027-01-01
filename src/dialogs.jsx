@@ -1,10 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, Heart, MessageCircle, ImagePlus, Trash2, X, Pencil, Plus, ShieldCheck, Network, Search, Copy, KeyRound, Users, Download, Upload, Lock, Monitor, UserPlus } from 'lucide-react'
+import { Check, ChevronDown, Heart, MessageCircle, ImagePlus, Trash2, X, Pencil, Plus, ShieldCheck, Network, Search, Copy, KeyRound, Users, Download, Upload, Lock, Monitor, UserPlus, Eye, EyeOff, ClipboardPaste, RefreshCw, Zap } from 'lucide-react'
 import { categories, roster } from './characters'
 import { IconBtn, Portrait } from './discover'
 import { avatarFrom, blankCharacter, albumCount, chatProfile, preview, exportLocalBackup, importLocalBackup } from './storage'
 import { api, signOut, reauthenticate } from './session'
-import { normalizeRelay } from '../relay.mjs'
+import { parseMessage } from './message-format.js'
+import { normalizeRelay, relayEndpoint, sanitizeApiKey } from '../relay.mjs'
+import { useBackOverlay } from './back-stack.js'
 
 export function allowDiscard(scope=document) {
   const dirty = scope === document ? document.querySelector('dialog[open][data-dirty]') : scope.matches('[data-dirty]')
@@ -17,11 +19,11 @@ export function CancelButton({close, children='取消', ...props}) {
   }}>{children}</button>
 }
 
-export function Dialog({ title, close, children, dirty=false, origin }) {
+export function Dialog({ title, close, children, dirty=false, origin, className='' }) {
   const ref = useRef(null)
   async function dismiss() {
     const dialog = ref.current
-    if (dialog.dataset.leaving || !allowDiscard(dialog)) return
+    if (!dialog || dialog.dataset.leaving || !allowDiscard(dialog)) return
     if (origin) {
       dialog.dataset.leaving = 'true'
       const exit = dialog.getAnimations().find(a => a.animationName === 'preview-out')
@@ -30,12 +32,13 @@ export function Dialog({ title, close, children, dirty=false, origin }) {
     }
     close()
   }
+  useBackOverlay(true, dismiss)
   useLayoutEffect(() => {
     const dialog = ref.current
     dialog.showModal()
     return () => dialog.close()
   }, [])
-  return <dialog ref={ref} className={origin ? 'preview-dialog' : undefined}
+  return <dialog ref={ref} className={[origin ? 'preview-dialog' : '', className].filter(Boolean).join(' ') || undefined}
     style={origin && { transformOrigin:`calc(50% + ${origin.x}px - 50vw) calc(50% + ${origin.y}px - 50dvh)` }}
     aria-label={title} data-dirty={dirty || undefined} onCancel={e=>{ e.preventDefault(); dismiss() }}
     onClick={e => e.target === e.currentTarget && dismiss()}>
@@ -56,8 +59,8 @@ export function RolePreview({ c, origin, returning, favorite, favorites, openCha
       </div>
       <div className="preview-tags">{c.tags.map(t => <span className="tag" key={t}>{t}</span>)}</div>
       <h3>开场白</h3>
-      <p className="preview-line">{c.greeting.split(/(\*[^*\n]+\*)/g).map((part, i) =>
-        i%2 ? <em key={i}>{part.slice(1,-1)}</em> : part)}</p>
+      <p className="preview-line">{parseMessage(c.greeting).map((part, i) =>
+        <span key={`${part.type}-${i}`} className={`message-segment message-${part.type}`}>{part.text}</span>)}</p>
       <div className="actions">
         <button className="secondary" aria-pressed={liked} onClick={() => favorite(c.id)}>
           <Heart size={17} fill={liked ? 'currentColor' : 'none'}/>{liked ? '已收藏' : '收藏'}
@@ -73,6 +76,15 @@ export function Editor({ existing, submit, close, remove }) {
   const [c, set] = useState(start)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const personaRef = useRef(null)
+  const greetingRef = useRef(null)
+  useLayoutEffect(() => {
+    for (const el of [personaRef.current, greetingRef.current]) {
+      if (!el) continue
+      el.style.height = 'auto'
+      el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.42))}px`
+    }
+  }, [c.persona, c.greeting])
   async function upload(e) {
     const file = e.target.files[0]
     if (!file) return
@@ -99,7 +111,7 @@ export function Editor({ existing, submit, close, remove }) {
     if (!submit(edited)) setError('浏览器空间不足，请先清理不需要的历史记录。')
   }
   const dirty = loading || Object.keys(c).some(k=>k==='tags' ? c.tags[0]!==start.tags[0] : c[k]!==start[k])
-  return <Dialog dirty={dirty} title={existing ? '编辑角色' : '创建角色'} close={close}>
+  return <Dialog dirty={dirty} className="editor-dialog" title={existing ? '编辑角色' : '创建角色'} close={close}>
     <form onSubmit={save}>
       <div className="pick-image">
         <Portrait c={c}/>
@@ -115,10 +127,20 @@ export function Editor({ existing, submit, close, remove }) {
       </div>
       {field('subtitle','一句话介绍',48,'例如：凌晨两点还在营业的花店老板')}
       <label>外观特征（绘图用，可选）<input maxLength={180} value={c.appearance || ''} placeholder="银色短发、深蓝风衣、圆框眼镜" onChange={e => { const appearance=e.target.value; set(old=>({...old,appearance})) }}/></label>
-      {field('persona','角色设定',2400,'TA 是谁？性格如何？和你是什么关系？描述一下说话的方式…',4)}
-      {field('greeting','开场白',1000,'新对话开始时，TA 会说的第一句话。用 *星号* 描写动作。',3)}
+      <div className="field-group">
+        <div className="field-meta"><label htmlFor="role-persona">角色设定</label><small>{c.persona.length} / 2400</small></div>
+        <textarea ref={personaRef} id="role-persona" className="persona-input" rows={7} required maxLength={2400} value={c.persona}
+          placeholder="TA 是谁？性格如何？和你是什么关系？说话风格、口头禅或相处细节都可以写在这里…"
+          onChange={e => { const persona = e.target.value; set(old => ({ ...old, persona })) }}/>
+      </div>
+      <div className="field-group">
+        <div className="field-meta"><label htmlFor="role-greeting">开场白</label><small>{c.greeting.length} / 1000</small></div>
+        <textarea ref={greetingRef} id="role-greeting" className="greeting-input" rows={4} required maxLength={1000} value={c.greeting}
+          placeholder="新对话开始时，TA 会说的第一句话。可用 *动作* 和 〔心声〕。"
+          onChange={e => { const greeting = e.target.value; set(old => ({ ...old, greeting })) }}/>
+      </div>
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="actions">{existing && <button type="button" className="text-btn danger" onClick={()=>{if(allowDiscard()) remove()}}><Trash2 size={16}/>删除角色</button>}
+      <div className="actions sticky-actions">{existing && <button type="button" className="text-btn danger" onClick={()=>{if(allowDiscard()) remove()}}><Trash2 size={16}/>删除角色</button>}
         <CancelButton close={close}/>
         <button className="primary" disabled={loading}>{existing ? '保存修改' : '创建并开聊'}</button>
       </div>
@@ -173,62 +195,266 @@ export function GroupEditor({ existing, characters, custom, close, submit }) {
   </form></Dialog>
 }
 
-const defaults = { qwen:'qwen-plus', deepseek:'deepseek-flash', openai:'gpt-5.4-mini', relay:'' }
+const defaults = { qwen:'qwen-plus', deepseek:'deepseek-chat', openai:'gpt-5.4-mini', relay:'' }
+const modelPresets = {
+  qwen: ['qwen-plus', 'qwen-max', 'qwen-turbo'],
+  deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  openai: ['gpt-5.4-mini', 'gpt-5.4', 'gpt-4o-mini'],
+}
+const relayPresets = [
+  { label:'硅基流动', name:'硅基流动', base:'https://api.siliconflow.cn/v1', model:'deepseek-ai/DeepSeek-V3' },
+  { label:'OpenRouter', name:'OpenRouter', base:'https://openrouter.ai/api/v1', model:'openai/gpt-4o-mini' },
+  { label:'火山方舟', name:'火山方舟', base:'https://ark.cn-beijing.volces.com/api/v3', model:'' },
+  { label:'Gemini', name:'Gemini', base:'https://generativelanguage.googleapis.com/v1beta/openai', model:'gemini-2.5-flash' },
+  { label:'Kimi', name:'Kimi', base:'https://api.moonshot.cn/v1', model:'moonshot-v1-8k' },
+  { label:'智谱', name:'智谱 GLM', base:'https://open.bigmodel.cn/api/paas/v4', model:'glm-4-flash' },
+  { label:'Ollama', name:'本地 Ollama', base:'http://127.0.0.1:11434/v1', model:'', local:true },
+]
+const supportsTextSecurity = typeof CSS !== 'undefined' && !!CSS.supports?.('-webkit-text-security', 'disc')
 
 function ConnectionForm({ initial, cancel, saved, models, activate, user }) {
   const [kind, setKind] = useState(initial.kind)
-  const [purpose,setPurpose] = useState(initial.purpose || 'text')
-  const [reuse,setReuse] = useState('')
+  const [purpose, setPurpose] = useState(initial.purpose || 'text')
+  const [reuse, setReuse] = useState('')
   const [model, setModel] = useState(initial.model || defaults[kind])
   const [base, setBase] = useState(initial.base || '')
   const [name, setName] = useState(initial.name || '')
   const [key, setKey] = useState('')
+  const [showKey, setShowKey] = useState(false)
+  const [keyNote, setKeyNote] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [discovering, setDiscovering] = useState(false)
+  const [probe, setProbe] = useState({ type:'', text:'' })
+  const [discovered, setDiscovered] = useState([])
   const [removing, setRemoving] = useState(false)
+  const keyInputRef = useRef(null)
   const relay = kind === 'relay'
   const editing = !!initial.id
   const allowLocal = !user || user.role === 'owner'
   const normalized = relay && normalizeRelay(base, { allowLocal })
   const sameService = models.filter(m => m.kind === kind && (!relay || m.base === normalized))
+  const visibleRelayPresets = relayPresets.filter(p => allowLocal || !p.local)
+  const quickModels = !relay && purpose === 'text' ? (modelPresets[kind] || []) : []
+  const cleanedKey = sanitizeApiKey(key).value
+  const hasCredential = editing || !!reuse || !!cleanedKey
+  const canProbeBase = !relay || !!normalized
+
+  function resetProbe() {
+    setError('')
+    setProbe({ type:'', text:'' })
+  }
+
+  function applyPreset(preset) {
+    setBase(preset.base)
+    setReuse('')
+    setDiscovered([])
+    if (!name.trim() || relayPresets.some(p => p.name === name.trim())) setName(preset.name)
+    if (purpose === 'text' && preset.model && (!model.trim() || relayPresets.some(p => p.model === model.trim()))) {
+      setModel(preset.model)
+    }
+    resetProbe()
+  }
+
+  function updateKey(raw) {
+    setKey(raw)
+    setKeyNote('')
+    resetProbe()
+  }
+
+  async function pasteKey() {
+    setKeyNote('')
+    resetProbe()
+    try {
+      const raw = await navigator.clipboard.readText()
+      const cleaned = sanitizeApiKey(raw)
+      if (!cleaned.value) {
+        setKeyNote('剪贴板里没有可粘贴的文字。')
+        return
+      }
+      setKey(cleaned.value)
+      setKeyNote(cleaned.changed ? '已粘贴，并自动清理了 Bearer 前缀或空白。' : '已从剪贴板粘贴。')
+    } catch {
+      setShowKey(true)
+      keyInputRef.current?.focus()
+      setKeyNote('当前浏览器未授权一键粘贴，已切为明文框，请长按输入框选择「粘贴」。')
+    }
+  }
+
+  async function runTest() {
+    if (testing || pending) return
+    setTesting(true)
+    resetProbe()
+    try {
+      const res = await api('/api/models/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: initial.id,
+          kind,
+          purpose,
+          reuse,
+          model: model.trim(),
+          base: base.trim(),
+          name: name.trim(),
+          key: cleanedKey,
+        }),
+      })
+      const result = await res.json()
+      if (!res.ok) throw Error(result.error || '连接测试失败。')
+      setProbe({ type:'ok', text:`${result.message || '连接正常'} · ${result.latencyMs} ms` })
+    } catch (err) {
+      setProbe({ type:'error', text: err instanceof TypeError ? '无法连接 Echo 服务。' : err.message })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  async function fetchModels() {
+    if (discovering || pending) return
+    setDiscovering(true)
+    resetProbe()
+    try {
+      const res = await api('/api/models/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: initial.id,
+          kind,
+          purpose,
+          reuse,
+          base: base.trim(),
+          key: cleanedKey,
+        }),
+      })
+      const result = await res.json()
+      if (!res.ok) throw Error(result.error || '拉取模型列表失败。')
+      setDiscovered(result.models || [])
+      if (!model.trim() && result.models?.[0]) setModel(result.models[0])
+      setProbe({ type:'ok', text:`已拉取 ${result.models.length} 个模型，可在下方选择或手填。` })
+    } catch (err) {
+      setProbe({ type:'error', text: err instanceof TypeError ? '无法连接 Echo 服务。' : err.message })
+    } finally {
+      setDiscovering(false)
+    }
+  }
+
   async function save(remove) {
     if (pending) return
     setPending(true)
+    setError('')
     try {
       const res = await api('/api/models', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({id:initial.id, kind, purpose, reuse, model, base, name:name.trim(), key:key.trim(), remove})})
+        body:JSON.stringify({id:initial.id, kind, purpose, reuse, model:model.trim(), base:base.trim(), name:name.trim(), key:cleanedKey, remove})})
       const result = await res.json()
       if (!res.ok) throw Error(result.error || '配置保存失败。')
       saved(result)
     } catch (err) { setError(err instanceof TypeError ? '无法连接 Echo 服务。' : err.message); setPending(false) }
   }
+
   const dirty = !!(pending || key || reuse || kind!==initial.kind || purpose!==(initial.purpose || 'text') || model!==(initial.model || defaults[initial.kind]) || base!==(initial.base || '') || name!==(initial.name || ''))
   return <Dialog title={editing ? '编辑接口' : '添加接口'} dirty={dirty} close={cancel}>
     <form onSubmit={e => { e.preventDefault(); save(false) }}>
-    <div className="connection-title">{relay ? <Network size={19}/> : <ShieldCheck size={19}/>}{relay ? '自定义中转' : '官方直连'}</div>
-    <label>接口用途<select disabled={editing} value={purpose} onChange={e=>{
-      const next=e.target.value
-      setPurpose(next); setReuse(''); setKey('')
-      if (!relay && next !== 'text') setKind('openai')
-      setModel(relay ? '' : next === 'image' ? 'gpt-image-2' : next === 'vector' ? 'text-embedding-3-small' : defaults[kind])
-    }}><option value="text">文本 · 聊天、记忆、提示词</option><option value="image">绘图 · 场景与参考图</option><option value="vector">向量 · 记忆检索</option></select></label>
-    {relay ? <label>中转地址（Base URL）<input type="url" placeholder="https://api.example.com/v1" required readOnly={editing} value={base} onChange={e => {setBase(e.target.value);setReuse('');setKey('')}}/></label> : purpose === 'text' ?
-      <label>服务商<select disabled={editing} value={kind} onChange={e => { setKind(e.target.value); setModel(defaults[e.target.value]); setKey('');setReuse('') }}>
-        <option value="qwen">通义千问 · 中国内地</option><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option>
-      </select></label> : <p className="tip">OpenAI 官方接口</p>}
-    <label>模型 ID<input required maxLength={160} value={model} placeholder="填写服务商提供的模型名称" onChange={e => setModel(e.target.value)}/></label>
-    {!editing && sameService.length > 0 && <label>密钥来源<select value={reuse} onChange={e=>{setReuse(e.target.value);setKey('')}}><option value="">手动填写</option>{sameService.map(m=><option key={m.id} value={m.id}>复用 {m.name} · {m.model}</option>)}</select></label>}
-    {!reuse && <label>API Key<input type="password" autoComplete="new-password" required={!editing} value={key} maxLength={4096}
-      placeholder={editing ? '已保存，留空则沿用原密钥' : relay ? '使用该中转独立发放的密钥' : '填写所选服务的官方密钥'} onChange={e => setKey(e.target.value)}/></label>}
-    <label>配置名称（可选）<input value={name} maxLength={32} placeholder="便于区分不同账号或模型" onChange={e => setName(e.target.value)}/></label>
-    <p className="tip">{relay ? `请使用兼容 ${purpose==='image'?'Images（返回 b64_json）':purpose==='vector'?'Embeddings':'Chat Completions'} 的可信${allowLocal ? '中转' : '公网 HTTPS 中转（不支持本机或内网地址）'}。` : '密钥只用于对应的官方接口。'}密钥仅归当前账号在服务器加密保存，其他人无法查看或调用。复用会复制密钥，各配置独立更新。保存不会调用模型。</p>
-    {error && <p className="error" role="alert">{error}</p>}
-    <div className="actions">
-      {editing && <button type="button" disabled={pending} className="text-btn danger" onClick={() => removing ? save(true) : setRemoving(true)}>{removing ? '确认移除' : '移除配置'}</button>}
-      <CancelButton disabled={pending} close={cancel}>返回</CancelButton>
-      <button className="primary" disabled={pending || removing}>{pending ? '处理中…' : activate && purpose==='text' ? '保存并用于聊天' : '保存配置'}</button>
-    </div>
-  </form></Dialog>
+      <div className="connection-title">{relay ? <Network size={19}/> : <ShieldCheck size={19}/>}{relay ? '自定义中转' : '官方直连'}</div>
+      <label>接口用途<select disabled={editing} value={purpose} onChange={e => {
+        const next = e.target.value
+        setPurpose(next); setReuse(''); setKey(''); setDiscovered([]); resetProbe()
+        if (!relay && next !== 'text') setKind('openai')
+        setModel(relay ? '' : next === 'image' ? 'gpt-image-2' : next === 'vector' ? 'text-embedding-3-small' : defaults[kind])
+      }}><option value="text">文本 · 聊天、记忆、提示词</option><option value="image">绘图 · 场景与参考图</option><option value="vector">向量 · 记忆检索</option></select></label>
+
+      {relay ? <div className="field-group">
+        <label htmlFor="conn-base">中转地址（Base URL）</label>
+        {!editing && <div className="preset-chips" role="group" aria-label="常见中转预设">
+          {visibleRelayPresets.map(p => <button key={p.label} type="button" className={normalized === normalizeRelay(p.base, { allowLocal }) ? 'active' : ''}
+            onClick={() => applyPreset(p)}>{p.label}</button>)}
+        </div>}
+        <input id="conn-base" type="url" autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+          placeholder="https://api.example.com/v1" required readOnly={editing} value={base}
+          onChange={e => { setBase(e.target.value); setReuse(''); setDiscovered([]); resetProbe() }}/>
+        {base.trim() && (normalized
+          ? <small className="field-note ok">实际请求：{relayEndpoint(normalized, purpose)}</small>
+          : <small className="field-note bad">{allowLocal ? '请填 https:// 开头地址（本机可用 http://），无需附带查询参数。' : '普通成员请使用公网 https:// 地址，不支持本机或内网。'}</small>)}
+      </div> : purpose === 'text' ?
+        <label>服务商<select disabled={editing} value={kind} onChange={e => { setKind(e.target.value); setModel(defaults[e.target.value]); setKey(''); setReuse(''); setDiscovered([]); resetProbe() }}>
+          <option value="qwen">通义千问 · 中国内地</option><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option>
+        </select></label> : <p className="tip">OpenAI 官方接口</p>}
+
+      {!editing && sameService.length > 0 && <label>密钥来源<select value={reuse} onChange={e => { setReuse(e.target.value); setKey(''); resetProbe() }}><option value="">手动填写</option>{sameService.map(m => <option key={m.id} value={m.id}>复用 {m.name} · {m.model}</option>)}</select></label>}
+
+      {!reuse && <div className="field-group">
+        <label htmlFor="conn-key">API Key</label>
+        <div className="key-input-wrap">
+          <input ref={keyInputRef} id="conn-key"
+            type={showKey || supportsTextSecurity ? 'text' : 'password'}
+            className={!showKey && supportsTextSecurity ? 'key-masked' : ''}
+            autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} inputMode="text" enterKeyHint="done"
+            required={!editing} value={key} maxLength={4096}
+            placeholder={editing ? '已安全保存，留空则沿用原密钥' : relay ? '粘贴该中转的密钥' : '粘贴官方 API Key'}
+            onChange={e => updateKey(e.target.value)}
+            onBlur={e => {
+              const cleaned = sanitizeApiKey(e.target.value)
+              if (cleaned.changed) { setKey(cleaned.value); setKeyNote('已自动去除 Bearer 前缀或多余空白。') }
+            }}
+            onPaste={e => {
+              const pasted = e.clipboardData?.getData('text')
+              if (!pasted) return
+              const cleaned = sanitizeApiKey(pasted)
+              if (cleaned.changed && (!key || (e.target.selectionStart === 0 && e.target.selectionEnd === key.length))) {
+                e.preventDefault()
+                setKey(cleaned.value)
+                setKeyNote('已自动去除 Bearer 前缀或多余空白。')
+                resetProbe()
+              }
+            }}/>
+          <button type="button" className="key-tool" onClick={pasteKey} title="从剪贴板粘贴" aria-label="粘贴 API Key"><ClipboardPaste size={15}/><span>粘贴</span></button>
+          <button type="button" className="key-tool icon-only" onClick={() => setShowKey(v => !v)} aria-label={showKey ? '隐藏 API Key' : '显示 API Key'} aria-pressed={showKey}>
+            {showKey ? <EyeOff size={16}/> : <Eye size={16}/>}
+          </button>
+        </div>
+        {keyNote && <small className="field-note ok" role="status">{keyNote}</small>}
+      </div>}
+
+      <div className="field-group">
+        <label htmlFor="conn-model">模型 ID</label>
+        <div className="model-input-row">
+          <input id="conn-model" list="conn-model-options" required maxLength={160}
+            autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+            value={model} placeholder="填写或点右侧拉取模型"
+            onChange={e => { setModel(e.target.value); resetProbe() }}/>
+          <button type="button" className="secondary compact-btn"
+            disabled={discovering || pending || testing || !hasCredential || !canProbeBase}
+            title={!hasCredential ? '先填写 API Key 再拉取' : '从服务商拉取可用模型列表'}
+            onClick={fetchModels}><RefreshCw size={14} className={discovering ? 'spin' : ''}/>{discovering ? '拉取中' : '拉取'}</button>
+        </div>
+        <datalist id="conn-model-options">
+          {(discovered.length ? discovered : quickModels).map(id => <option key={id} value={id}/>)}
+        </datalist>
+        {discovered.length > 0 ? <select aria-label="选择拉取到的模型" value={discovered.includes(model) ? model : ''} onChange={e => { if (e.target.value) { setModel(e.target.value); resetProbe() } }}>
+          <option value="">已拉取 {discovered.length} 个模型，点击填入…</option>
+          {discovered.map(id => <option key={id} value={id}>{id}</option>)}
+        </select> : quickModels.length > 0 && <div className="preset-chips" role="group" aria-label="常用模型">
+          {quickModels.map(id => <button key={id} type="button" className={model === id ? 'active' : ''} onClick={() => { setModel(id); resetProbe() }}>{id}</button>)}
+        </div>}
+      </div>
+
+      <label>配置名称（可选）<input value={name} maxLength={32} placeholder="便于区分不同账号或模型" onChange={e => setName(e.target.value)}/></label>
+
+      {probe.text && <p className={probe.type === 'error' ? 'error' : 'ok-note'} role={probe.type === 'error' ? 'alert' : 'status'}>{probe.text}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+
+      <p className="tip">密钥仅归当前账号在服务器加密保存，换设备登录同一账号会自动同步。直接保存不会调用模型；点「测试」会发送一次极短校验请求。</p>
+      <div className="actions">
+        {editing && <button type="button" disabled={pending || testing} className="text-btn danger" onClick={() => removing ? save(true) : setRemoving(true)}>{removing ? '确认移除' : '移除'}</button>}
+        <button type="button" className="secondary" disabled={testing || pending || discovering || !hasCredential || !canProbeBase || !model.trim()} onClick={runTest}>
+          <Zap size={14}/>{testing ? '测试中…' : '测试'}
+        </button>
+        <CancelButton disabled={pending} close={cancel}>返回</CancelButton>
+        <button className="primary" disabled={pending || removing}>{pending ? '保存中…' : activate && purpose==='text' ? '保存并聊天' : '保存'}</button>
+      </div>
+    </form>
+  </Dialog>
 }
 
 function formatTime(ms) {
@@ -711,13 +937,26 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
     <div><h3>接口管理 · 点击文本模型设为聊天默认</h3>
       <div className="add-models">{[['qwen','官方直连'],['relay','自定义中转']].map(([kind,label]) =>
         <button type="button" className="secondary" key={kind} onClick={() => configure({kind})}><Plus size={15}/>{label}</button>)}</div>
-      <div className="model-list">{models.map(model => <div key={model.id} className="model-line">
-        <button className="model" type="button" aria-pressed={model.id === provider || model.id===prefs.imageProvider || model.id===prefs.vectorProvider} onClick={() => model.purpose==='text'?setProvider(model.id):pref(model.purpose+'Provider',model.id)}>
-          <span>{model.name}<small>{model.model}</small><small>{{text:'文本',image:'绘图',vector:'向量'}[model.purpose]} · {model.kind === 'relay' ? `中转 · ${new URL(model.base).host}` : '官方直连'}</small></span>
-          {[provider,prefs.imageProvider,prefs.vectorProvider].includes(model.id) && <Check size={18}/>}
-        </button>
-        {model.managed && <IconBtn label={`编辑接口 ${model.name}`} onClick={() => configure(model)}><Pencil size={16}/></IconBtn>}
-      </div>)}</div>
+      <div className="model-list">{models.map(model => {
+        const roles = [
+          model.id === provider && '聊天',
+          model.id === prefs.memoryProvider && '摘要',
+          model.id === prefs.promptProvider && '分镜',
+          model.id === prefs.imageProvider && '绘图',
+          model.id === prefs.vectorProvider && '向量',
+        ].filter(Boolean)
+        return <div key={model.id} className="model-line">
+          <button className="model" type="button" aria-pressed={model.id === provider || model.id===prefs.imageProvider || model.id===prefs.vectorProvider} onClick={() => model.purpose==='text'?setProvider(model.id):pref(model.purpose+'Provider',model.id)}>
+            <span>
+              <strong className="model-title">{model.name}{roles.map(r => <em key={r} className="role-badge">{r}</em>)}</strong>
+              <small>{model.model}</small>
+              <small>{{text:'文本',image:'绘图',vector:'向量'}[model.purpose]} · {model.kind === 'relay' ? `中转 · ${new URL(model.base).host}` : '官方直连'}</small>
+            </span>
+            {[provider,prefs.imageProvider,prefs.vectorProvider].includes(model.id) && <Check size={18}/>}
+          </button>
+          {model.managed && <IconBtn label={`编辑接口 ${model.name}`} onClick={() => configure(model)}><Pencil size={16}/></IconBtn>}
+        </div>
+      })}</div>
       {!provider && <p className="tip">{models.some(m=>m.purpose==='text') ? '点选上方的文本模型，然后保存设置。' : '先添加一个你自己的文本模型，即可和角色聊天。填写配置不会产生调用。'}</p>}
     </div>
     <details className="pref-section">
@@ -754,7 +993,7 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
   </form></Dialog>
 }
 
-export function ThreadDialog({thread,characters,close,remove,rename}) {
+export function ThreadDialog({thread,characters,close,remove,rename,showThoughts=true}) {
   const [title,setTitle] = useState(thread?.title || '')
   const [count,setCount] = useState(null)
   useEffect(()=>{
@@ -766,7 +1005,7 @@ export function ThreadDialog({thread,characters,close,remove,rename}) {
   return <Dialog title={rename?'重命名对话':'删除对话？'} dirty={title!==(thread.title || '')} close={close}>
     <div className="thread-summary"><Portrait c={c}/><div><b>{thread.title || c.name}</b>
       <small>{thread.title && c.name+' · '}{new Date(thread.time).toLocaleString('zh-CN')}</small>
-      <p>{preview(thread)}</p></div></div>
+      <p>{preview(thread, { includeThoughts: showThoughts })}</p></div></div>
     {rename ? <form onSubmit={e=>{e.preventDefault();rename(title.trim())}}>
       <label>对话标题<input value={title} maxLength={36} placeholder={c.name} onChange={e=>setTitle(e.target.value)}/></label>
       <div className="actions"><CancelButton close={close}/><button className="primary">保存标题</button></div>

@@ -213,10 +213,10 @@ export function chatProfile(t, characters) {
   return { id:t.id, name:t.group.name, members, tags:['群聊'], subtitle:members.map(c => c.name).join('、') }
 }
 
-export function preview(t) {
+export function preview(t, options) {
   const m = t.messages.at(-1)
   if (!m) return t.group?.scene || '邀请大家说点什么吧'
-  return (m.speaker ? `${m.speaker}：` : '') + previewMessageText(m.content)
+  return (m.speaker ? `${m.speaker}：` : '') + previewMessageText(m.content, options)
 }
 
 export function groupQueue(members, text, target) {

@@ -1,29 +1,30 @@
 import React, { useState } from 'react'
-import { BookOpen, Check, MessageCircle, Minus, Plus, Sparkles } from 'lucide-react'
+import { BookOpen, Check, Eye, MessageCircle, Minus, Plus, Sparkles } from 'lucide-react'
 import { Dialog } from './dialogs'
 import { IconBtn } from './discover'
-import { palettes, readingSettings, readingStyle, defaultAccent, scenery, visibleScenery } from './reading.js'
+import { palettes, readingSettings, readingStyle, defaultAccent, scenery, speechModes, visibleScenery } from './reading.js'
 import { SceneryLayer } from './scenery.jsx'
 
 export function Appearance({ settings, portraitColor, character, wallpaper, close, save }) {
   const [draft, setDraft] = useState(settings)
   const change = (key, value) => setDraft(old => ({ ...old, [key]:value }))
-  const { layout, theme, background, motion } = draft
+  const { layout, theme, background, motion, showThoughts, speechMode } = draft
   const size = draft[layout]
   const novel = layout === 'novel'
   const current = palettes.find(p => p.id === theme)
+  const currentSpeech = speechModes.find(m => m.id === speechMode) || speechModes[0]
   const previewScenery = visibleScenery(draft, wallpaper)
   return <Dialog title="聊天外观" close={close}>
     <div className="reading-panel" style={readingStyle(draft, portraitColor)}>
       <div className="layout-switch" role="group" aria-label="阅读模式">
-        <button aria-pressed={!novel} onClick={() => change('layout','bubble')}><MessageCircle size={17}/>气泡模式</button>
-        <button aria-pressed={novel} onClick={() => change('layout','novel')}><BookOpen size={17}/>小说模式</button>
+        <button type="button" aria-pressed={!novel} onClick={() => change('layout','bubble')}><MessageCircle size={17}/>气泡模式</button>
+        <button type="button" aria-pressed={novel} onClick={() => change('layout','novel')}><BookOpen size={17}/>小说模式</button>
       </div>
       <div className={`reading-preview ${novel ? 'novel' : ''} ${wallpaper ? 'has-art' : ''}`}
         data-scenery={previewScenery} style={wallpaper} aria-label="样式预览">
         <SceneryLayer scene={previewScenery} active={motion} variant="preview" compact/>
         <strong>{character?.name || '角色'}</strong>
-        <p><span className="message-action">窗外的雨停了。</span> 要去散散步吗？</p>
+        <p><span className="message-action">窗外的雨停了。</span> 要去散散步吗？{showThoughts && <span className="message-thought"> 其实想多陪你一会儿。</span>}</p>
         {novel && <strong>我</strong>}
         <p>好，走河边那条路吧。</p>
       </div>
@@ -56,6 +57,20 @@ export function Appearance({ settings, portraitColor, character, wallpaper, clos
           <output aria-label="当前字号">{size} px</output>
           <IconBtn label="增大字号" disabled={size>=22} onClick={() => change(layout,size+1)}><Plus size={17}/></IconBtn>
         </div>
+      </div>
+      <label className="toggle thoughts-toggle">
+        <input type="checkbox" checked={showThoughts} onChange={e => change('showThoughts', e.target.checked)}/>
+        <Eye size={15}/><span>显示角色心声（关闭后仅隐藏，仍保留在对话与记忆中）</span>
+      </label>
+      <div className="reading-row"><h3>朗读范围</h3><span>{currentSpeech.name}</span></div>
+      <div className="speech-switch" role="group" aria-label="朗读范围">
+        {speechModes.map(mode => <button key={mode.id} type="button" aria-pressed={speechMode === mode.id}
+          onClick={() => change('speechMode', mode.id)}>{mode.name}</button>)}
+      </div>
+      <div className="format-legend" aria-label="消息格式说明">
+        <span><b>普通文字</b> 台词</span>
+        <span><code>*文字*</code> 动作</span>
+        <span><code>〔文字〕</code> 角色心声</span>
       </div>
       <p className="tip">外观应用于所有对话，两种模式分别记住字号。{theme === 'avatar' && '群聊以首位成员定色，每位发言人保留自己的颜色。'}</p>
       <div className="actions">

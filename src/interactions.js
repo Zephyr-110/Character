@@ -1,4 +1,5 @@
 import { findMentions, resolveMentions } from './mentions.js'
+import { plainMessageText } from './message-format.js'
 
 // The preview and the actual request must agree, even after returning to a draft.
 export function recipients(members, text, target, smart) {
@@ -41,8 +42,8 @@ export function previousAnswer(reply) {
   return { ...versions.at(-1), versions:[current,...versions.slice(0,-1)] }
 }
 
-export function messageHits(messages, query) {
+export function messageHits(messages, query, options) {
   const term = query?.trim().toLowerCase()
   if (!term) return []
-  return messages.flatMap((m,i)=>m.content.toLowerCase().includes(term) ? [i] : [])
+  return messages.flatMap((m,i)=>plainMessageText(m.content, options).toLowerCase().includes(term) ? [i] : [])
 }

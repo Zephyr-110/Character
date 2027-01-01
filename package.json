@@ -10,7 +10,8 @@
     "start": "node server.mjs",
     "dev": "node server.mjs --dev",
     "build": "vite build",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:smoke": "node --test test/browser-smoke.mjs"
   },
   "dependencies": {
     "lucide-react": "1.97.0",

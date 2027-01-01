@@ -10,7 +10,7 @@ export class ChatError extends Error {
 }
 
 const services = {
-  deepseek: { name:'DeepSeek', base:'https://api.deepseek.com', model:'deepseek-flash',
+  deepseek: { name:'DeepSeek', base:'https://api.deepseek.com', model:'deepseek-chat',
     options:{ thinking:{ type:'disabled' } } },
   qwen: { name:'通义千问', base:'https://dashscope.aliyuncs.com/compatible-mode/v1', model:'qwen-plus',
     options:{ enable_thinking:false } },
@@ -79,6 +79,111 @@ export function connection(input, id = randomUUID(), managed = true, { allowLoca
 
 export function publicModels(list) {
   return list.map(({ id, kind, managed, purpose, name, model, base }) => ({ id, kind, managed, purpose, name, model, base }))
+}
+
+async function resolveCandidate(input, saved = [], { allowLocal = true, requireModel = true } = {}) {
+  const old = input?.id ? saved.find(p => p.id === input.id) : null
+  if (input?.id && !old) throw new ChatError('未找到对应的接口配置。', 404)
+  const source = old || (input?.reuse ? saved.find(p => p.id === input.reuse) : null)
+  if (source && (source.kind !== input.kind || (source.kind === 'relay' && relayBase(input.base, { allowLocal }) !== source.base))) {
+    throw new ChatError('切换服务商或地址需另建配置，不能复用已有密钥。')
+  }
+  const model = requireModel ? input.model : (input.model || 'model-discovery')
+  const candidate = connection({ ...input, model, key: input.key || source?.key }, old?.id, true, { allowLocal })
+  if (!allowLocal && candidate.kind === 'relay') await assertPublicRelay(candidate.base)
+  return candidate
+}
+
+function probeErrorMessage(status, fallback) {
+  const reasons = {
+    400: '请求被拒绝（400），请检查模型 ID 是否正确。',
+    401: 'API Key 无效或已过期（401）。',
+    402: '账号余额不足（402）。',
+    403: '无权限访问该接口或模型（403）。',
+    404: fallback || '模型不存在或接口地址有误（404）。',
+    429: '请求过于频繁或额度不足（429）。',
+  }
+  return reasons[status] || `服务暂时异常（${status}），请稍后重试。`
+}
+
+export async function testConnection(input, saved = [], { allowLocal = true, signal, request = fetch } = {}) {
+  const conn = await resolveCandidate(input, saved, { allowLocal, requireModel: true })
+  const started = Date.now()
+  let url = conn.url
+  let method = 'POST'
+  let payload = null
+  if (conn.purpose === 'image') {
+    url = `${conn.base}/models`
+    method = 'GET'
+  } else if (conn.purpose === 'vector') {
+    url = `${conn.base}/embeddings`
+    payload = { model: conn.model, input: 'ping' }
+  } else {
+    const limit = conn.kind === 'openai' ? { max_completion_tokens: 16 } : { max_tokens: 8 }
+    payload = { model: conn.model, stream: false, ...limit, ...conn.options, messages: [{ role: 'user', content: 'hi' }] }
+  }
+  let response
+  try {
+    response = await request(url, {
+      method,
+      signal,
+      redirect: 'error',
+      headers: {
+        Authorization: `Bearer ${conn.key}`,
+        ...(payload ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
+    })
+  } catch (err) {
+    if (signal?.aborted) throw new ChatError('连接超时，请检查网络或地址是否可达。', 504)
+    throw new ChatError('无法连接该地址，请检查网络或 Base URL。', 502)
+  }
+  const latencyMs = Math.max(1, Date.now() - started)
+  if (!response.ok) {
+    await response.body?.cancel()
+    const notFoundHint = conn.purpose === 'image'
+      ? '该服务未提供 /models 校验接口（404），保存后可直接在场景画室测试。'
+      : '模型 ID 不存在或 Base URL 路径有误（404）。'
+    throw new ChatError(probeErrorMessage(response.status, notFoundHint), 502)
+  }
+  await response.body?.cancel()
+  return {
+    ok: true,
+    latencyMs,
+    message: conn.purpose === 'image' ? '接口与密钥校验通过' : '连接正常',
+  }
+}
+
+export async function discoverModels(input, saved = [], { allowLocal = true, signal, request = fetch } = {}) {
+  const conn = await resolveCandidate(input, saved, { allowLocal, requireModel: false })
+  let response
+  try {
+    response = await request(`${conn.base}/models`, {
+      method: 'GET',
+      signal,
+      redirect: 'error',
+      headers: { Authorization: `Bearer ${conn.key}` },
+    })
+  } catch {
+    if (signal?.aborted) throw new ChatError('拉取超时，请检查网络或手动填写模型 ID。', 504)
+    throw new ChatError('无法连接该地址，请检查网络或 Base URL。', 502)
+  }
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new ChatError(probeErrorMessage(response.status, '该服务不支持自动拉取模型列表，请手动填写模型 ID。'), 502)
+  }
+  let payload
+  try { payload = await response.json() }
+  catch { throw new ChatError('模型列表格式无法识别，请手动填写模型 ID。', 502) }
+  const rows = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.models) ? payload.models : []
+  const ids = [...new Set(rows
+    .map(item => typeof item === 'string' ? item : item?.id || item?.name)
+    .filter(id => typeof id === 'string' && id.trim() && id.trim().length <= 160)
+    .map(id => id.trim().replace(/^models\//, '')))]
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 200)
+  if (!ids.length) throw new ChatError('未返回可用模型，请手动填写模型 ID。', 502)
+  return { models: ids }
 }
 
 // The legacy format used Windows DPAPI. Keep reading it on the original machine

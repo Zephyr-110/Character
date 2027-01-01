@@ -1,9 +1,12 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { ArrowRight, BookOpen, Check, ChevronRight, Feather, Mail, MailOpen, MapPin, Moon, RotateCcw, Send, Ship, UsersRound } from 'lucide-react'
 import { MenuBtn } from './discover'
 import { Dialog } from './dialogs'
 import { Conversation } from './conversation'
 import { act, islandCharacter, islandIntro, islandPath, islandThread, letters, newIsland, posted, resident, residents, sceneSuggestions, shown } from './island'
+import { previewMessageText } from './message-format.js'
+import { readingSettings } from './reading.js'
+import { useScrollReveal } from './reveal.js'
 import xia from './island/xia.svg'
 import yan from './island/yan.svg'
 import mo from './island/mo.svg'
@@ -16,11 +19,13 @@ function logEntry({type,from,to}) {
   return `白鹭号载着${name}的信驶向十二年前。`
 }
 
-function Overview({save,visit,bag,reset,toggle,collapsed,savingPaused}) {
+function Overview({save,visit,bag,reset,toggle,collapsed,savingPaused,showThoughts}) {
+  const browseRef = useRef(null)
   const mail=letters(save), end=posted(save)
   const started=save.events.length>0 || Object.keys(save.chats).length>0
   const next=residents.find(r=>!mail.includes(r))
-  return <div className="browse island" onScroll={e=>e.currentTarget.classList.toggle('scrolled',e.currentTarget.scrollTop>0)}>
+  useScrollReveal(browseRef, `${save.run}:${save.events.length}:${end?.id || ''}`)
+  return <div ref={browseRef} className="browse island" onScroll={e=>e.currentTarget.classList.toggle('scrolled',e.currentTarget.scrollTop>0)}>
     <div className="container">
       <header className="topbar">
         <MenuBtn {...{toggle,collapsed}}/><h2>我的世界</h2>
@@ -41,18 +46,18 @@ function Overview({save,visit,bag,reset,toggle,collapsed,savingPaused}) {
       <div className="island-heading"><h2><UsersRound size={20}/>岛上居民</h2><span>{end?'可以继续和他们聊聊':'私聊互不可见'}</span></div>
       <div className="island-people">{residents.map(r=>{
         const last=save.chats[r.id]?.at(-1)
-        return <button className="islander" key={r.id} aria-label={'拜访'+r.name} onClick={()=>visit(r)}>
+        return <button className="islander" data-reveal="" key={r.id} aria-label={'拜访'+r.name} onClick={()=>visit(r)}>
           <img src={portraits[r.id]} alt=""/>
           <span className="islander-bio"><strong>{r.name}<small>{r.subtitle}</small></strong>
             <span><MapPin size={13}/>{r.place}</span>
           </span><ChevronRight size={17}/>
           <span className="islander-status">{end && end!==r ? <><Mail size={14}/>未寄出</> : mail.includes(r) ? <><Check size={14}/>{end?'已寄出':'已收信'}</> : <><Mail size={14}/>待收信</>}
-            <span>{last && !last.scene ? last.content.replaceAll('*','') : end?'午夜之后':r.title}</span>
+            <span>{last && !last.scene ? previewMessageText(last.content, { includeThoughts: showThoughts }) : end?'午夜之后':r.title}</span>
           </span>
         </button>
       })}</div>
       <div className="island-heading"><h2><BookOpen size={19}/>岛上纪事</h2></div>
-      <ol className="island-log">
+      <ol className="island-log" data-reveal="">
         {save.events.slice().reverse().map(e=><li key={[e.type,e.from,e.to].join('-')}><span>{e.type==='post'?'全岛':'信使'}</span>{logEntry(e)}</li>)}
         <li><span>全岛</span>雾里响了三声汽笛。白鹭号今夜只等一封信。</li>
       </ol>
@@ -93,10 +98,10 @@ function Mailbag({save,focus,visit,perform,close,disabled}) {
   </Dialog>
 }
 
-export function Worlds({save,change,visiting,go,modal,data,models,currentModel,drafts,toggle,collapsed,savingPaused,saveReading}) {
+export function Worlds({save,change,visiting,go,goBack,modal,data,models,currentModel,drafts,toggle,collapsed,savingPaused,saveReading}) {
   const [panel,setPanel]=useState(null)
   const close=()=>setPanel(null)
-  const visit=r=>{ close(); go(r?islandPath(r.id):'worlds') }
+  const visit=r=>{ close(); r ? go(islandPath(r.id)) : (goBack ? goBack('worlds') : go('worlds')) }
   const bag=focus=>setPanel({kind:'bag',focus})
   const mail=letters(save), end=posted(save)
   function perform(event) {
@@ -114,12 +119,13 @@ export function Worlds({save,change,visiting,go,modal,data,models,currentModel,d
   // tools, group roster or automatic paid features of regular conversations.
   const thread=visiting && islandThread(save,visiting)
   const {nickname,provider,memory,reading}=data
+  const showThoughts=readingSettings(reading).showThoughts
   return <>
     {visiting ? <Conversation c={{...islandCharacter(visiting),image:portraits[visiting.id]}} thread={thread}
       data={{nickname,provider,memory,reading}} world={{name:'回灯岛',actions:controls,suggestions:sceneSuggestions(thread.messages.at(-1)?.scene)}} back={()=>visit()}
       {...{modal,models,currentModel,drafts,savingPaused,saveReading}}
       update={messages=>change(current=>({...current,chats:{...current.chats,[visiting.id]:messages}}))}/> :
-      <Overview {...{save,visit,bag,toggle,collapsed,savingPaused}} reset={()=>setPanel({kind:'reset'})}/>}
+      <Overview {...{save,visit,bag,toggle,collapsed,savingPaused,showThoughts}} reset={()=>setPanel({kind:'reset'})}/>}
     {panel?.kind==='bag' && <Mailbag {...{save,visit,perform,close}} focus={panel.focus} disabled={savingPaused}/>}
     {panel?.kind==='reset' && <Dialog title="重新开始回灯岛？" close={close}>
       <p className="tip">会清除本轮岛上的三段私聊、信件和纪事，无法撤销。不会影响其他角色或对话。</p>
