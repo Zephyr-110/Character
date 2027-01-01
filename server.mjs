@@ -295,9 +295,9 @@ export async function createEchoServer({
         const action = sceneActionMatch[3]
         const input = await body(req, 2 * 1024 * 1024)
         if (action === 'turn') return json(res, worlds.commitTurn(signedIn, worldId, sceneId, input))
-        if (action === 'undo') return json(res, worlds.undoLastTurn(signedIn, worldId, sceneId))
+        if (action === 'undo') return json(res, worlds.undoLastTurn(signedIn, worldId, sceneId, input))
         if (action === 'replace-last') return json(res, worlds.replaceLastAssistant(signedIn, worldId, sceneId, input))
-        if (action === 'restore-version') return json(res, worlds.restoreLastVersion(signedIn, worldId, sceneId))
+        if (action === 'restore-version') return json(res, worlds.restoreLastVersion(signedIn, worldId, sceneId, input))
       }
       if (path==='/api/art' && get) {
         return json(res, worlds.listArt(signedIn, {

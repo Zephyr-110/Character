@@ -77,6 +77,14 @@ function compactClockLabel(clock) {
   return `${clock.month}/${clock.day} ${wd} ${hh}:${mm}`.trim()
 }
 
+function sameIdSet(a = [], b = []) {
+  const sa = new Set(Array.isArray(a) ? a : [])
+  const sb = new Set(Array.isArray(b) ? b : [])
+  if (sa.size !== sb.size) return false
+  for (const id of sa) if (!sb.has(id)) return false
+  return true
+}
+
 export function Conversation({
   // Legacy / Huideng Island props
   thread: legacyThread, c: legacyC, world, update: legacyUpdate, branch,
@@ -103,15 +111,50 @@ export function Conversation({
   }, [isUnified, worldData, activeScene])
 
   const [optimisticMsgs, setOptimisticMsgs] = useState(null)
-  const [pendingSave, setPendingSave] = useState(null)
+  const [pendingSaveByScene, setPendingSaveByScene] = useState({})
   const [savingPending, setSavingPending] = useState(false)
-  const [failedTurn, setFailedTurn] = useState(null)
+  const [failedTurnByScene, setFailedTurnByScene] = useState({})
+
+  const sceneKey = isUnified && activeScene ? `${worldData.id}:${activeScene.id}` : ''
+  const activeSceneKeyRef = useRef(sceneKey)
+  activeSceneKeyRef.current = sceneKey
+  const pendingSave = sceneKey ? (pendingSaveByScene[sceneKey] || null) : null
+  const failedTurn = sceneKey ? (failedTurnByScene[sceneKey] || null) : null
+
+  const setPendingFor = useCallback((key, valOrFn) => {
+    if (!key) return
+    setPendingSaveByScene(prev => {
+      const nextVal = typeof valOrFn === 'function' ? valOrFn(prev[key] || null) : valOrFn
+      if (!nextVal) {
+        if (!(key in prev)) return prev
+        const copy = { ...prev }
+        delete copy[key]
+        return copy
+      }
+      return { ...prev, [key]: nextVal }
+    })
+  }, [])
+
+  const setFailedFor = useCallback((key, valOrFn) => {
+    if (!key) return
+    setFailedTurnByScene(prev => {
+      const nextVal = typeof valOrFn === 'function' ? valOrFn(prev[key] || null) : valOrFn
+      if (!nextVal) {
+        if (!(key in prev)) return prev
+        const copy = { ...prev }
+        delete copy[key]
+        return copy
+      }
+      return { ...prev, [key]: nextVal }
+    })
+  }, [])
+
   useEffect(() => {
     if (!stream.current) {
       setOptimisticMsgs(null)
-      setPendingSave(null)
-      setFailedTurn(null)
       setError('')
+      setConflictNotice(false)
+      if (activeScene?.id) setTarget(drafts.get(activeScene.id)?.target || '')
     }
   }, [worldData?.id, activeScene?.id])
 
@@ -187,6 +230,17 @@ export function Conversation({
   const [speechOverride, setSpeechOverride] = useState('') // '' (follow scene) | 'smart' | 'all' | 'ensemble'
   const [progress, step] = useState('')
   const [restoredDraft, setRestoredDraft] = useState(null)
+
+  const restoreDraftForScene = useCallback((targetSceneId, targetSceneKey, text) => {
+    if (!text) return
+    if (targetSceneId) {
+      const existing = drafts.get(targetSceneId) || {}
+      drafts.set(targetSceneId, { ...existing, text })
+    }
+    if (!targetSceneKey || activeSceneKeyRef.current === targetSceneKey) {
+      setRestoredDraft({ id: Date.now(), text, sceneKey: targetSceneKey || '' })
+    }
+  }, [drafts])
 
   const effectiveSpeechMode = isUnified
     ? (speechOverride || activeScene?.settings?.speechMode || 'smart')
@@ -347,16 +401,32 @@ export function Conversation({
   function buildPublicRelations(worldObj, presentIds) {
     const byId = new Map(worldObj.characters.map(ch => [ch.id, ch]))
     const nameOf = id => id === 'player' ? (data.nickname || '玩家') : (byId.get(id)?.name || id)
-    const allowed = new Set([...presentIds, 'player'])
-    return (worldObj.relations || [])
-      .filter(r => allowed.has(r.fromId) && allowed.has(r.toId))
-      .map(r => ({
-        fromName: nameOf(r.fromId),
-        toName: nameOf(r.toId),
-        label: r.label,
-        attitude: r.attitude,
-        affinity: r.affinity,
-      }))
+    const presentSet = new Set(presentIds)
+    const out = []
+    for (const r of (worldObj.relations || [])) {
+      const bothPresent = presentSet.has(r.fromId) && presentSet.has(r.toId)
+      if (bothPresent) {
+        out.push({
+          fromName: nameOf(r.fromId),
+          toName: nameOf(r.toId),
+          label: r.label,
+          attitude: r.attitude,
+          affinity: r.affinity,
+        })
+      } else if ((presentSet.has(r.fromId) && r.toId === 'player') || (r.fromId === 'player' && presentSet.has(r.toId))) {
+        // Only expose public structural label (e.g. "姐弟") in shared ensemble prompt,
+        // NEVER expose a character's private unilateral attitude toward the player to third parties.
+        if (r.label) {
+          out.push({
+            fromName: nameOf(r.fromId),
+            toName: nameOf(r.toId),
+            label: r.label,
+            attitude: '',
+          })
+        }
+      }
+    }
+    return out
   }
 
   function send(text, retry = false) {
@@ -389,7 +459,7 @@ export function Conversation({
     if (plan?.blocked) { warn('原来的发言人已离场或变化，请重新点名或选择发言角色。'); return }
     const queue = !group ? [c] : replace ? [member(last.author)].filter(Boolean) : plan.queue
     if (!queue.length) return
-    setFailedTurn(null)
+    if (isUnified) setFailedFor(sceneKey, null)
     if (!retry) {
       setSettledIndex(-1)
       if (plan?.choose) next.at(-1).smart = true
@@ -405,6 +475,7 @@ export function Conversation({
         speechMode: modeForTurn,
         turnId: retryTurnId || crypto.randomUUID(),
         appendToTurnId: retryTurnId,
+        originPresentIds: presentChars.map(m => m.id),
       })
     } else runLegacy(next, queue, replace, plan?.choose)
     return true
@@ -417,10 +488,10 @@ export function Conversation({
     stream.current = ctl
     if (searchQuery) clearSearch()
     follow.current = true
-    setError(''); warn(''); setConflictNotice(false); setFailedTurn(null); setSettledIndex(-1)
+    setError(''); warn(''); setConflictNotice(false); setSettledIndex(-1)
 
     const meta = typeof turnMeta === 'string'
-      ? { userText: turnMeta, targetId: '', targetName: '', speechMode: effectiveSpeechMode, turnId: crypto.randomUUID(), appendToTurnId: '' }
+      ? { userText: turnMeta, targetId: '', targetName: '', speechMode: effectiveSpeechMode, turnId: crypto.randomUUID(), appendToTurnId: '', appliedExplicitTime: false }
       : {
           userText: turnMeta?.userText ?? null,
           targetId: turnMeta?.targetId || '',
@@ -428,6 +499,7 @@ export function Conversation({
           speechMode: turnMeta?.speechMode || effectiveSpeechMode,
           turnId: turnMeta?.turnId || crypto.randomUUID(),
           appendToTurnId: turnMeta?.appendToTurnId || '',
+          appliedExplicitTime: Boolean(turnMeta?.appliedExplicitTime),
         }
     const { userText, targetId, targetName, speechMode: runSpeechMode, turnId } = meta
     const appendToTurnId = meta.appendToTurnId
@@ -435,6 +507,11 @@ export function Conversation({
 
     let currentWorld = worldData
     let currentScene = activeScene
+    let originSceneKey = `${currentWorld.id}:${currentScene.id}`
+    setFailedFor(originSceneKey, null)
+    const targetReplaceMsg = replacing ? messages.at(-1) : null
+    const targetMessageId = targetReplaceMsg?.id || ''
+    const targetTurnId = targetReplaceMsg?.turnId || ''
     let activePacer = null
     let next = history
     let index = 0
@@ -475,6 +552,7 @@ export function Conversation({
         const remapList = list => Array.isArray(list) ? list.map(remapId) : list
         currentWorld = persisted
         currentScene = persisted.scenes.find(s => s.id === persisted.activeSceneId) || persisted.scenes[0]
+        originSceneKey = `${currentWorld.id}:${currentScene.id}`
         queue = queue.map(ch => ch === narrator ? narrator
           : (persisted.characters.find(p => p.id === remapId(ch.id)) || persisted.characters[0] || ch))
         initialQueue = [...queue]
@@ -675,7 +753,8 @@ export function Conversation({
       }
 
       // Gentle automatic world-clock progression if autoAdvance is ON and no explicit time jump occurred
-      if (sceneCfg.autoAdvance && !mergedDelta.setTime && !mergedDelta.timeDeltaMin && committedReplies.length) {
+      // (and an earlier partial commit of this same turn did not already apply an explicit time jump).
+      if (sceneCfg.autoAdvance && !meta.appliedExplicitTime && !mergedDelta.setTime && !mergedDelta.timeDeltaMin && committedReplies.length) {
         const mins = baselineTurnMinutes(userText || '', committedReplies.map(r => r.content).join(' '))
         if (mins > 0) mergedDelta.timeDeltaMin = mins
       }
@@ -683,6 +762,7 @@ export function Conversation({
 
       // Persist atomically to SQLite (with idempotency key `turnId` & `attemptId`)
       commitStarted = true
+      step('正在保存…')
       const userPayload = userText !== null
         ? {
             content: userText,
@@ -700,6 +780,10 @@ export function Conversation({
           speaker: lastRep.speaker,
           interrupted: lastRep.interrupted,
           stateDelta: finalDelta,
+          targetMessageId,
+          expectedTurnId: targetTurnId,
+          expectedRevision: currentWorld.revision,
+          attemptId,
         })
         setOptimisticMsgs(null)
         onWorldUpdated?.(updated)
@@ -744,15 +828,17 @@ export function Conversation({
       // 1. On 409 optimistic concurrency conflict, NEVER force-write over the server!
       if (err?.status === 409) {
         setOptimisticMsgs(null)
-        if (!replacing && userText) setRestoredDraft({ id: Date.now(), text: userText })
-        setConflictNotice(true)
-        setError('当前世界已在另一台设备更新，你的输入已保留在输入框，请点「同步最新」后再发。')
+        if (!replacing && userText) restoreDraftForScene(currentScene.id, originSceneKey, userText)
+        if (activeSceneKeyRef.current === originSceneKey) {
+          setConflictNotice(true)
+          setError(err?.message || '当前世界已在另一台设备更新，你的输入已保留在输入框，请点「同步最新」后再发。')
+        }
         return
       }
 
       // 2. Model generation SUCCEEDED, but SQLite commit failed due to network / 5xx:
       // NEVER leave phantom messages in `optimisticMsgs`! Surface explicit pendingSave card
-      // so user can re-save directly (idempotently via `turnId`) without calling the model again.
+      // keyed by scene so switching scenes never drops it, and re-save idempotently without re-calling LLM.
       if (commitStarted) {
         setOptimisticMsgs(null)
         const userPayload = userText !== null
@@ -764,12 +850,15 @@ export function Conversation({
             }
           : null
         const finalDelta = Object.keys(mergedDelta).length ? mergedDelta : null
-        setPendingSave({
+        setPendingFor(originSceneKey, {
           kind: replacing ? 'replace' : 'turn',
           worldId: currentWorld.id,
           sceneId: currentScene.id,
+          sceneKey: originSceneKey,
           turnId,
           appendToTurnId,
+          targetMessageId,
+          expectedTurnId: targetTurnId,
           attemptId,
           expectedRevision: currentWorld.revision,
           userMessage: userPayload,
@@ -798,7 +887,7 @@ export function Conversation({
       }
 
       // 3A. If at least one partial/complete reply was produced, commit what we have under `turnId`
-      //     (preserving exact `target` / `speechMode` and `visibleTo`), and offer targeted retry for remaining speakers.
+      //     INCLUDING any stateDelta produced by the completed speaker(s), and offer targeted retry for remaining speakers.
       if (!replacing && currentWorld && !currentWorld.previewOnly && committedReplies.length > 0) {
         const userPayload = userText !== null
           ? {
@@ -808,6 +897,8 @@ export function Conversation({
               ...(runSpeechMode ? { speechMode: runSpeechMode } : {}),
             }
           : null
+        const partialDelta = Object.keys(mergedDelta).length ? { ...mergedDelta } : null
+        const partialAppliedExplicitTime = Boolean(meta.appliedExplicitTime || partialDelta?.setTime || partialDelta?.timeDeltaMin)
         try {
           const res = await commitServerTurn(currentWorld.id, currentScene.id, {
             turnId,
@@ -815,45 +906,52 @@ export function Conversation({
             attemptId,
             userMessage: userPayload,
             assistantMessages: committedReplies,
-            stateDelta: null,
+            stateDelta: partialDelta,
             expectedRevision: currentWorld.revision,
           })
           setOptimisticMsgs(null)
           onWorldUpdated?.(res.world)
           if (index < queue.length) {
-            setFailedTurn({
+            setFailedFor(originSceneKey, {
+              sceneId: currentScene.id,
               userText: null,
               targetId,
               targetName,
               speechMode: runSpeechMode,
               choose: false,
+              originalPresentIds: [...latestPresentIds],
+              resolvedSpeakerIds: queue.slice(index).map(ch => ch.id),
               remainingSpeakerIds: queue.slice(index).map(ch => ch.id),
+              appliedExplicitTime: partialAppliedExplicitTime,
               turnId: res.turnId,
               appendToTurnId: res.turnId,
               error: errMsg,
             })
           }
-          setError(errMsg)
+          if (activeSceneKeyRef.current === originSceneKey) setError(errMsg)
           return
         } catch (commitErr) {
           setOptimisticMsgs(null)
           if (commitErr?.status === 409) {
-            if (userText) setRestoredDraft({ id: Date.now(), text: userText })
-            setConflictNotice(true)
-            setError('当前世界已在另一台设备更新，请同步最新后再继续。')
+            if (userText) restoreDraftForScene(currentScene.id, originSceneKey, userText)
+            if (activeSceneKeyRef.current === originSceneKey) {
+              setConflictNotice(true)
+              setError('当前世界已在另一台设备更新，请同步最新后再继续。')
+            }
             return
           }
-          setPendingSave({
+          setPendingFor(originSceneKey, {
             kind: 'turn',
             worldId: currentWorld.id,
             sceneId: currentScene.id,
+            sceneKey: originSceneKey,
             turnId,
             appendToTurnId,
             attemptId,
             expectedRevision: currentWorld.revision,
             userMessage: userPayload,
             assistantMessages: committedReplies,
-            stateDelta: null,
+            stateDelta: partialDelta,
             error: commitErr?.message || errMsg,
           })
           return
@@ -862,24 +960,28 @@ export function Conversation({
 
       // 3B. Zero replies succeeded: NEVER write an orphan user-only turn to DB!
       //     Clear optimistic messages so DB and UI stay 100% consistent, and record `failedTurn`
-      //     preserving the exact targeted speaker, speechMode, and turnId for clean retry.
+      //     snapshotting exact scene, original present cast, resolved speakers, speechMode, and turnId.
       setOptimisticMsgs(null)
       if (ctl.signal.aborted && replacing) {
-        warn('已停止生成，原回复已保留。')
+        if (activeSceneKeyRef.current === originSceneKey) warn('已停止生成，原回复已保留。')
       } else if (!replacing && (userText !== null || appendToTurnId)) {
-        setFailedTurn({
+        setFailedFor(originSceneKey, {
+          sceneId: currentScene.id,
           userText,
           targetId,
           targetName,
           speechMode: runSpeechMode,
           choose: initialChoose,
+          originalPresentIds: [...latestPresentIds],
+          resolvedSpeakerIds: initialQueue.map(ch => ch.id),
           remainingSpeakerIds: initialQueue.map(ch => ch.id),
+          appliedExplicitTime: Boolean(meta.appliedExplicitTime),
           turnId,
           appendToTurnId,
           error: errMsg,
         })
-        setError(errMsg)
-      } else {
+        if (activeSceneKeyRef.current === originSceneKey) setError(errMsg)
+      } else if (activeSceneKeyRef.current === originSceneKey) {
         setError(errMsg)
       }
     } finally {
@@ -988,49 +1090,62 @@ export function Conversation({
     }
   }
 
+  const isLatestUndoableAssistant = isUnified
+    && Boolean(activeScene?.lastUndoableTurnId)
+    && last?.role === 'assistant'
+    && last?.turnId === activeScene.lastUndoableTurnId
   const canRetry = last?.scene ? false
-    : isUnified ? !last?.opening && Boolean(last) && (last.role === 'user' || last.role === 'assistant')
+    : isUnified ? !last?.opening && Boolean(last) && (last.role === 'user' || isLatestUndoableAssistant)
     : group ? !invalidGroup && !last?.opening && (last?.role === 'user' || member(last?.author)) : !first
+  const canRestoreLast = isUnified
+    ? Boolean(isLatestUndoableAssistant && last?.versions?.length && !pendingSave)
+    : Boolean(last?.versions?.length)
 
   async function handleResavePending() {
     if (!pendingSave || savingPending) return
+    const item = pendingSave
+    const itemKey = item.sceneKey || sceneKey
     setSavingPending(true); setError(''); warn('')
     try {
-      if (pendingSave.kind === 'replace' && pendingSave.assistantMessages.length) {
-        const lastRep = pendingSave.assistantMessages.at(-1)
-        const updated = await replaceServerLast(pendingSave.worldId, pendingSave.sceneId, {
+      if (item.kind === 'replace' && item.assistantMessages.length) {
+        const lastRep = item.assistantMessages.at(-1)
+        const updated = await replaceServerLast(item.worldId, item.sceneId, {
           content: lastRep.content,
           author: lastRep.author,
           speaker: lastRep.speaker,
           interrupted: lastRep.interrupted,
-          stateDelta: pendingSave.stateDelta,
+          stateDelta: item.stateDelta,
+          targetMessageId: item.targetMessageId,
+          expectedTurnId: item.expectedTurnId,
+          expectedRevision: item.expectedRevision,
+          attemptId: item.attemptId,
         })
-        setPendingSave(null)
+        setPendingFor(itemKey, null)
         onWorldUpdated?.(updated)
-        warn('已成功保存到服务器。')
+        warn(updated?.deduplicated ? '服务器已存在本次替换并已同步最新剧情，未覆盖后续消息。' : '已成功保存到服务器。')
       } else {
-        const res = await commitServerTurn(pendingSave.worldId, pendingSave.sceneId, {
-          turnId: pendingSave.turnId,
-          appendToTurnId: pendingSave.appendToTurnId,
-          attemptId: pendingSave.attemptId,
-          userMessage: pendingSave.userMessage,
-          assistantMessages: pendingSave.assistantMessages,
-          stateDelta: pendingSave.stateDelta,
-          expectedRevision: pendingSave.expectedRevision,
+        const res = await commitServerTurn(item.worldId, item.sceneId, {
+          turnId: item.turnId,
+          appendToTurnId: item.appendToTurnId,
+          attemptId: item.attemptId,
+          userMessage: item.userMessage,
+          assistantMessages: item.assistantMessages,
+          stateDelta: item.stateDelta,
+          expectedRevision: item.expectedRevision,
         })
-        setPendingSave(null)
+        setPendingFor(itemKey, null)
         onWorldUpdated?.(res.world)
         warn(res.deduplicated ? '服务器已存在本轮记录，已自动同步且未重复写入。' : '已成功保存到服务器。')
       }
     } catch (err) {
       if (err?.status === 409) {
-        const textToRestore = pendingSave.userMessage?.content
-        setPendingSave(null)
-        if (textToRestore) setRestoredDraft({ id: Date.now(), text: textToRestore })
+        const textToRestore = item.userMessage?.content
+        setPendingFor(itemKey, null)
+        if (textToRestore) restoreDraftForScene(item.sceneId, itemKey, textToRestore)
         setConflictNotice(true)
-        setError('当前世界已在另一台设备更新，你的输入已放回输入框，请先点「同步最新」。')
+        setError(err.message || '当前世界已在另一台设备更新，旧操作已取消，请先点「同步最新」。')
       } else {
-        setPendingSave(old => old ? { ...old, error: err?.message || '重新保存失败，请检查网络后重试。' } : null)
+        setPendingFor(itemKey, old => old ? { ...old, error: err?.message || '重新保存失败，请检查网络后重试。' } : null)
       }
     } finally {
       setSavingPending(false)
@@ -1039,11 +1154,13 @@ export function Conversation({
 
   function handleDiscardPending() {
     if (!pendingSave || savingPending) return
-    const textToRestore = pendingSave.userMessage?.content
-    setPendingSave(null)
+    const item = pendingSave
+    const itemKey = item.sceneKey || sceneKey
+    const textToRestore = item.userMessage?.content
+    setPendingFor(itemKey, null)
     setError('')
     if (textToRestore) {
-      setRestoredDraft({ id: Date.now(), text: textToRestore })
+      restoreDraftForScene(item.sceneId, itemKey, textToRestore)
       warn('已放弃未保存的回复，原输入已放回输入框。')
     }
   }
@@ -1051,49 +1168,49 @@ export function Conversation({
   function handleRetryFailedTurn() {
     if (!failedTurn || busy || savingPaused || pendingSave) return
     const ft = failedTurn
-    // 1. Verify explicitly targeted speaker is still present (never silently widen to all!)
-    if (ft.targetId && !presentChars.some(ch => ch.id === ft.targetId)) {
-      setFailedTurn(null)
-      if (ft.userText) setRestoredDraft({ id: Date.now(), text: ft.userText })
-      setError(`原指定角色「${ft.targetName || '该角色'}」已离场，请重新选择发言角色后再发送。`)
+    if (ft.sceneId && ft.sceneId !== activeScene.id) return
+
+    const currentPresentIds = presentChars.map(ch => ch.id)
+    const presentById = new Map(presentChars.map(ch => [ch.id, ch]))
+    const expectedSpeakers = (ft.userText !== null ? ft.resolvedSpeakerIds : ft.remainingSpeakerIds) || []
+    const anyTargetLeft = (ft.targetId && !presentById.has(ft.targetId))
+      || expectedSpeakers.some(id => id !== narrator.id && !presentById.has(id))
+    const castChanged = Array.isArray(ft.originalPresentIds) && ft.originalPresentIds.length > 0
+      && !sameIdSet(ft.originalPresentIds, currentPresentIds)
+
+    // 1. NEVER silently widen visibility or redirect speakers if the scene's present cast changed!
+    if (anyTargetLeft || castChanged) {
+      setFailedFor(sceneKey, null)
+      if (ft.userText) restoreDraftForScene(activeScene.id, sceneKey, ft.userText)
+      setError(anyTargetLeft
+        ? `原指定角色${ft.targetName ? `「${ft.targetName}」` : ''}已离场，已停止自动重发并将原消息放回输入框，请重新选择发言角色后再发送。`
+        : '当前在场人物已变化（有新人物加入或离场），已停止自动重发并将原消息放回输入框，请确认发言范围后再发送。')
       return
     }
-    // 2. Reconstruct exact speaker queue
+
+    // 2. Reconstruct exact original speaker queue without widening
     let retryQueue = []
     let retryChoose = false
-    if (group) {
-      if (ft.userText !== null) {
-        const smartMode = ['smart', 'ensemble'].includes(ft.speechMode)
-        const plan = recipients(members, ft.userText, ft.targetId, smartMode)
-        if (plan?.blocked) {
-          setFailedTurn(null)
-          setRestoredDraft({ id: Date.now(), text: ft.userText })
-          setError('原指定或 @点名 的角色已离场，请重新选择发言角色后再发送。')
-          return
-        }
-        retryQueue = plan.queue
-        retryChoose = Boolean(plan.choose)
+    if (ft.userText !== null) {
+      if (ft.choose && group) {
+        retryQueue = presentChars
+        retryChoose = true
+      } else if (expectedSpeakers.length) {
+        retryQueue = expectedSpeakers.map(id => id === narrator.id ? narrator : presentById.get(id)).filter(Boolean)
       } else {
-        const presentById = new Map(presentChars.map(ch => [ch.id, ch]))
-        const missing = (ft.remainingSpeakerIds || []).filter(id => id !== narrator.id && !presentById.has(id))
-        if (missing.length) {
-          setFailedTurn(null)
-          setError('原待回复角色已离场，请重新选择发言角色。')
-          return
-        }
-        retryQueue = (ft.remainingSpeakerIds || []).map(id => id === narrator.id ? narrator : presentById.get(id)).filter(Boolean)
+        retryQueue = group ? presentChars : [c]
       }
     } else {
-      retryQueue = [c]
+      retryQueue = (ft.remainingSpeakerIds || []).map(id => id === narrator.id ? narrator : presentById.get(id)).filter(Boolean)
     }
     if (!retryQueue.length) {
-      setFailedTurn(null)
+      setFailedFor(sceneKey, null)
       setError('当前没有可回复的在场角色。')
       return
     }
 
     const baseMessages = worldData.messagesByScene?.[activeScene.id] || []
-    const visibleIds = presentChars.map(m => m.id)
+    const visibleIds = [...currentPresentIds]
     const nextHistory = ft.userText !== null
       ? [...baseMessages, {
           role: 'user',
@@ -1104,7 +1221,7 @@ export function Conversation({
         }]
       : baseMessages
     if (ft.userText !== null) setOptimisticMsgs(nextHistory)
-    setFailedTurn(null)
+    setFailedFor(sceneKey, null)
     runUnified(nextHistory, retryQueue, false, retryChoose, {
       userText: ft.userText,
       targetId: ft.targetId,
@@ -1112,16 +1229,18 @@ export function Conversation({
       speechMode: ft.speechMode,
       turnId: ft.turnId,
       appendToTurnId: ft.appendToTurnId,
+      appliedExplicitTime: Boolean(ft.appliedExplicitTime),
     })
   }
 
   function handleRestoreFailedDraft() {
     if (!failedTurn) return
     const textToRestore = failedTurn.userText
-    setFailedTurn(null)
+    const targetSceneId = failedTurn.sceneId || activeScene?.id
+    setFailedFor(sceneKey, null)
     setError('')
     if (textToRestore) {
-      setRestoredDraft({ id: Date.now(), text: textToRestore })
+      restoreDraftForScene(targetSceneId, sceneKey, textToRestore)
       warn('原消息已放回输入框。')
     }
   }
@@ -1129,11 +1248,20 @@ export function Conversation({
   function retryLast() {
     if (!last) return
     if (last.author === narrator.id) {
-      if (isUnified) runUnified(messages.slice(0, -1), [narrator], true, false, null)
-      else runLegacy(messages.slice(0, -1), [narrator], true)
+      if (isUnified) {
+        if (!isLatestUndoableAssistant) {
+          warn('仅支持重新生成当前世界最新一轮回复，不能倒拨早期剧情时间线。')
+          return
+        }
+        runUnified(messages.slice(0, -1), [narrator], true, false, null)
+      } else runLegacy(messages.slice(0, -1), [narrator], true)
       return
     }
     if (isUnified && last.role === 'assistant') {
+      if (!isLatestUndoableAssistant) {
+        warn('仅支持重新生成当前世界最新一轮回复，不能倒拨早期剧情时间线。')
+        return
+      }
       const targetChar = presentChars.find(ch => ch.id === last.author)
       if (!targetChar) {
         warn('原发言角色已离场，无法重新生成该条回复。')
@@ -1146,28 +1274,41 @@ export function Conversation({
   }
 
   async function handleUndoLastTurn() {
-    if (!isUnified || busy || !activeScene?.lastUndoableTurnId || worldData.previewOnly) return
-    setError(''); warn('')
+    if (!isUnified || busy || pendingSave || !activeScene?.lastUndoableTurnId || worldData.previewOnly) return
+    setError(''); warn(''); setConflictNotice(false)
     try {
-      const res = await undoServerTurn(worldData.id, activeScene.id)
+      const res = await undoServerTurn(worldData.id, activeScene.id, {
+        expectedTurnId: activeScene.lastUndoableTurnId,
+        expectedRevision: worldData.revision,
+      })
+      setFailedFor(sceneKey, null)
+      setPendingFor(sceneKey, null)
       onWorldUpdated?.(res.world)
       if (res.restoredInput) {
-        setRestoredDraft({ id: Date.now(), text: res.restoredInput })
+        restoreDraftForScene(activeScene.id, sceneKey, res.restoredInput)
       }
       warn('已撤回上一轮对话，原消息已放回输入框。')
     } catch (err) {
+      if (err?.status === 409) setConflictNotice(true)
       setError(err.message || '撤回失败。')
     }
   }
 
   async function restore() {
-    if (busy || !last?.versions?.length) return
+    if (busy || !canRestoreLast || !last?.versions?.length) return
     if (isUnified && !worldData.previewOnly) {
       try {
-        const updated = await restoreServerVersion(worldData.id, activeScene.id)
+        const updated = await restoreServerVersion(worldData.id, activeScene.id, {
+          targetMessageId: last.id,
+          expectedTurnId: last.turnId,
+          expectedRevision: worldData.revision,
+        })
         onWorldUpdated?.(updated)
-        retryPlan.current = null; setError(''); warn('')
-      } catch (err) { setError(err.message || '切换版本失败。') }
+        retryPlan.current = null; setError(''); warn(''); setConflictNotice(false)
+      } catch (err) {
+        if (err?.status === 409) setConflictNotice(true)
+        setError(err.message || '切换版本失败。')
+      }
       return
     }
     update([...messages.slice(0, -1), previousAnswer(last)])
@@ -1270,7 +1411,7 @@ export function Conversation({
           <Portrait c={c} onReady={portraitLoaded}/>
           <div className="chat-title-stack">
             <b>{isUnified ? worldData.name : (thread.title || c.name)}</b>
-            {isUnified && <button type="button" className="scene-pill-btn" onClick={() => openPersistedStudio({ kind: 'worldStudio', tab: 'scenes' })} title="切换或新建场景">
+            {isUnified && <button type="button" className="scene-pill-btn" disabled={busy} onClick={() => openPersistedStudio({ kind: 'worldStudio', tab: 'scenes' })} title="切换或新建场景">
               <MapPin size={12}/>{activeScene.title}{presentChars.length > 1 ? ` · ${presentChars.length}人在场` : ''}
             </button>}
           </div>
@@ -1337,7 +1478,7 @@ export function Conversation({
             voices={voices}
             hitIndex={hitIndex}
             searchQuery={searchQuery}
-            onRestore={onRestoreStable}
+            onRestore={canRestoreLast ? onRestoreStable : null}
             onRetry={!busy && !pendingSave && canRetry ? onRetryStable : null}
             replacing={!!live?.replacing}
             settledIndex={settledIndex}
@@ -1397,7 +1538,7 @@ export function Conversation({
             <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'all'} onClick={() => { setTarget(''); setSpeechOverride('all') }} disabled={busy}>全员</button>
             {members.map(m => <button key={m.id} type="button" aria-label={`@${m.name}`} aria-pressed={selected === m.id} onClick={() => { setSpeechOverride('all'); setTarget(m.id === selected ? '' : m.id); input.current.focus() }} disabled={busy}><Portrait c={m}/><span className="target-name"><span>@</span>{m.name}</span></button>)}
           </div>)}
-        <Composer {...{ scroller, follow, immersive, restoredDraft }} savingPaused={savingPaused || Boolean(pendingSave)} clearTarget={() => setTarget('')} hasModel={models.some(m => m.purpose === 'text')} openTools={world ? null : () => show({ kind: 'tools' })} openFormatHelp={openFormatHelp} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
+        <Composer key={thread.id} {...{ scroller, follow, immersive }} restoredDraft={restoredDraft && (!restoredDraft.sceneKey || restoredDraft.sceneKey === sceneKey) ? restoredDraft : null} savingPaused={savingPaused || Boolean(pendingSave)} clearTarget={() => setTarget('')} hasModel={models.some(m => m.purpose === 'text')} openTools={world ? null : () => show({ kind: 'tools' })} openFormatHelp={openFormatHelp} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
       </div>
     </div>
 
@@ -1477,7 +1618,7 @@ export function Conversation({
               {!worldData.previewOnly && <button type="button" className="text-btn" onClick={() => show({ kind: 'worldStudio', tab: 'scenes' })}>+ 场景</button>}
             </div>
             <div className="bio-scene-list">
-              {worldData.scenes.map(s => <button key={s.id} type="button" className={`bio-scene-btn ${s.id === activeScene.id ? 'active' : ''}`}
+              {worldData.scenes.map(s => <button key={s.id} type="button" disabled={busy} className={`bio-scene-btn ${s.id === activeScene.id ? 'active' : ''}`}
                 onClick={() => onSwitchScene?.(s.id)}>
                 <MapPin size={14}/><span>{s.title}</span><small>{s.presentIds.length}人</small>
               </button>)}

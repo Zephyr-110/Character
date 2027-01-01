@@ -698,12 +698,15 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
         <label>记忆内容<textarea rows={2} maxLength={300} placeholder="客观事实、约定、偏好或秘密…" value={memContent} onChange={e => setMemContent(e.target.value)}/></label>
         <div className="knower-picker">
           <label className="toggle"><input type="checkbox" checked={memAllKnow} onChange={e => setMemAllKnow(e.target.checked)}/>全员知晓（取消后可指定仅部分人物知情）</label>
-          {!memAllKnow && <div className="preset-chips">
-            {world.characters.map(c => {
-              const on = memKnowers.includes(c.id)
-              return <button key={c.id} type="button" className={on ? 'active' : ''} onClick={() => setMemKnowers(old => on ? old.filter(x => x !== c.id) : [...old, c.id])}>{c.name}</button>
-            })}
-          </div>}
+          {!memAllKnow && <>
+            <div className="preset-chips">
+              {world.characters.map(c => {
+                const on = memKnowers.includes(c.id)
+                return <button key={c.id} type="button" className={on ? 'active' : ''} onClick={() => setMemKnowers(old => on ? old.filter(x => x !== c.id) : [...old, c.id])}>{c.name}</button>
+              })}
+            </div>
+            {!memKnowers.length && <p className="tip">当前未选择任何角色：这条记忆将保存为「无人知晓」，所有角色均无法看到。</p>}
+          </>}
         </div>
         <div className="inline-actions">
           <button type="button" className="primary" disabled={!!busy || !memContent.trim()} onClick={async () => {

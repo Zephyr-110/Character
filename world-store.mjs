@@ -758,8 +758,7 @@ export function openWorldStore(directory, options = {}) {
       for (const mem of (Array.isArray(input.memories) ? input.memories : [])) {
         const content = cleanStr(mem.content, 300)
         if (!content) continue
-        const hasExplicitKnowers = Array.isArray(mem.knowers) && mem.knowers.length > 0
-        const rawKnowers = hasExplicitKnowers ? mem.knowers : ['*']
+        const rawKnowers = Array.isArray(mem.knowers) ? mem.knowers : ['*']
         const knowers = rawKnowers.includes('*')
           ? ['*']
           : [...new Set(rawKnowers.map(k => resolveParty(k)).filter(k => k && k !== 'player'))]
@@ -773,14 +772,17 @@ export function openWorldStore(directory, options = {}) {
         db.prepare(`
           INSERT INTO world_memories
             (id, world_id, user_id, scope, origin, knowers_json, beliefs_json, content, source_scene_id, source_seq, source_turn_id, world_time_json, locked, status, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 0, '', ?, ?, 'active', ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 'active', ?, ?)
         `).run(
           cleanStr(mem.id, 64) || randomUUID(), worldId, user.userId,
           cleanStr(mem.scope, 24, 'event'),
           cleanStr(mem.origin, 16, 'initial'),
           JSON.stringify(knowers),
           JSON.stringify(beliefs),
-          content, JSON.stringify(clock), mem.locked ? 1 : 0, ts, ts,
+          content,
+          cleanStr(mem.sourceSceneId, 64),
+          Math.max(0, Math.floor(Number(mem.sourceSeq) || 0)),
+          JSON.stringify(clock), mem.locked ? 1 : 0, ts, ts,
         )
       }
 
@@ -1011,8 +1013,11 @@ export function openWorldStore(directory, options = {}) {
         } else if (op === 'upsert_relation') {
           const fromId = resolveCharRef(worldId, user.userId, data.fromId || data.from)
           const toId = resolveCharRef(worldId, user.userId, data.toId || data.to)
-          if (!fromId || !toId || fromId === toId) throw new ChatError('请指定有效的人物关系双方。')
           const respectLock = Boolean(data.respectLock || ['compressed', 'auto'].includes(data.source || rawOp.source))
+          if (!fromId || !toId || fromId === toId) {
+            if (respectLock) continue
+            throw new ChatError('请指定有效的人物关系双方。')
+          }
           const existing = data.id
             ? db.prepare('SELECT * FROM world_relations WHERE id = ? AND world_id = ? AND user_id = ?').get(data.id, worldId, user.userId)
             : db.prepare('SELECT * FROM world_relations WHERE world_id = ? AND user_id = ? AND from_id = ? AND to_id = ?').get(worldId, user.userId, fromId, toId)
@@ -1049,8 +1054,7 @@ export function openWorldStore(directory, options = {}) {
           const content = cleanStr(data.content, 300)
           if (!content) throw new ChatError('记忆内容不能为空。')
           const mid = cleanStr(data.id, 64) || randomUUID()
-          const hasExplicitKnowers = Array.isArray(data.knowers) && data.knowers.length > 0
-          const rawKnowers = hasExplicitKnowers ? data.knowers : ['*']
+          const rawKnowers = Array.isArray(data.knowers) ? data.knowers : ['*']
           const knowers = rawKnowers.includes('*')
             ? ['*']
             : [...new Set(rawKnowers.map(k => resolveCharRef(worldId, user.userId, k)).filter(k => k && k !== 'player'))]
@@ -1262,7 +1266,7 @@ export function openWorldStore(directory, options = {}) {
     }
 
     if (!changed && !castChanged) return null
-    return { beforeClock, beforePresent, spawnedCharIds }
+    return { beforeClock, beforePresent, spawnedCharIds, appliedDelta: delta }
   }
 
   function revertTurnStateDelta(worldId, userId, sceneId, snapshot, ts) {
@@ -1318,9 +1322,15 @@ export function openWorldStore(directory, options = {}) {
       const ts = now()
       let tid = requestedTurnId || randomUUID()
       if (continueTurnId) {
+        if (sc.last_undoable_turn_id !== continueTurnId) {
+          throw new ChatError('原对话轮次已撤回或已被后续剧情取代，无法继续补发，请重新发送。', 409)
+        }
         const existingTurn = db.prepare("SELECT turn_id FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' AND turn_id = ? LIMIT 1")
           .get(worldId, sceneId, user.userId, continueTurnId)
-        if (existingTurn) tid = continueTurnId
+        if (!existingTurn) {
+          throw new ChatError('原对话轮次已不存在，无法继续补发，请重新发送。', 409)
+        }
+        tid = continueTurnId
       }
 
       const present = parseJson(sc.present_ids_json, [])
@@ -1382,12 +1392,18 @@ export function openWorldStore(directory, options = {}) {
    * Withdraws the user message + all replies + direct state deltas of that turn,
    * and returns the original user input text so the composer restores it.
    */
-  function undoLastTurn(user, worldId, sceneId) {
+  function undoLastTurn(user, worldId, sceneId, { expectedTurnId, expectedRevision } = {}) {
     return tx(() => {
-      requireWorldRow(user, worldId)
+      const w = requireWorldRow(user, worldId)
       const sc = db.prepare('SELECT * FROM scenes WHERE id = ? AND world_id = ? AND user_id = ?').get(sceneId, worldId, user.userId)
       if (!sc) throw new ChatError('未找到目标场景。', 404)
       const tid = sc.last_undoable_turn_id
+      if (expectedTurnId !== undefined && expectedTurnId !== null && cleanStr(expectedTurnId, 64) !== tid) {
+        throw new ChatError('当前可撤回的对话轮次已在另一台设备更新，请先同步最新。', 409)
+      }
+      if (expectedRevision !== undefined && expectedRevision !== null && Number(expectedRevision) !== w.revision) {
+        throw new ChatError('对话已在另一台设备更新，请先同步后再撤回。', 409)
+      }
       if (!tid) throw new ChatError('当前没有可撤回的最近一轮对话（仅支持单步撤回）。', 400)
 
       const turnMsgs = db.prepare("SELECT * FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' AND turn_id = ? ORDER BY seq ASC")
@@ -1414,16 +1430,49 @@ export function openWorldStore(directory, options = {}) {
     })
   }
 
-  function replaceLastAssistant(user, worldId, sceneId, { content, author, speaker, interrupted = false, stateDelta = null } = {}) {
+  function replaceLastAssistant(user, worldId, sceneId, {
+    content, author, speaker, interrupted = false, stateDelta = null,
+    targetMessageId, expectedTurnId, expectedRevision, attemptId,
+  } = {}) {
     const clean = cleanStr(content, 10000)
     if (!clean) throw new ChatError('回复内容不能为空。')
     assertTextQuota(user, clean.length)
 
     return tx(() => {
-      requireWorldRow(user, worldId)
+      const w = requireWorldRow(user, worldId)
+      const sc = db.prepare('SELECT * FROM scenes WHERE id = ? AND world_id = ? AND user_id = ?').get(sceneId, worldId, user.userId)
+      if (!sc) throw new ChatError('未找到目标场景。', 404)
+
+      const reqAttemptId = cleanStr(attemptId, 64)
+      if (reqAttemptId) {
+        const hitRows = db.prepare("SELECT meta_json FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' AND meta_json LIKE ?")
+          .all(worldId, sceneId, user.userId, `%${reqAttemptId}%`)
+        const alreadyApplied = hitRows.some(r => {
+          const m = parseJson(r.meta_json, {})
+          return m.attemptId === reqAttemptId || (Array.isArray(m.replaceAttemptIds) && m.replaceAttemptIds.includes(reqAttemptId))
+        })
+        if (alreadyApplied) {
+          const latest = getWorld(user, worldId)
+          return { ...latest, deduplicated: true }
+        }
+      }
+
+      if (expectedRevision !== undefined && expectedRevision !== null && Number(expectedRevision) !== w.revision) {
+        throw new ChatError('对话已在另一台设备更新，请同步后再重新生成。', 409)
+      }
+
       const last = db.prepare("SELECT * FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' ORDER BY seq DESC LIMIT 1")
         .get(worldId, sceneId, user.userId)
       if (!last || last.role !== 'assistant') throw new ChatError('当前最后一条不是角色回复，无法替换。', 400)
+      if (targetMessageId && last.id !== cleanStr(targetMessageId, 64)) {
+        throw new ChatError('目标回复已不是最新消息，请先同步最新。', 409)
+      }
+      if (expectedTurnId && last.turn_id !== cleanStr(expectedTurnId, 64)) {
+        throw new ChatError('目标对话轮次已变化，请先同步最新。', 409)
+      }
+      if (!sc.last_undoable_turn_id || last.turn_id !== sc.last_undoable_turn_id) {
+        throw new ChatError('仅支持重新生成当前世界最新一轮回复，不能倒拨早期剧情时间线。', 409)
+      }
 
       const ts = now()
       const oldSnap = parseJson(last.state_delta_json, null)
@@ -1437,12 +1486,19 @@ export function openWorldStore(directory, options = {}) {
         ...(last.author_id ? { author: last.author_id } : {}),
         ...(last.speaker ? { speaker: last.speaker } : {}),
         ...(last.interrupted ? { interrupted: true } : {}),
+        appliedDelta: oldSnap?.appliedDelta ?? null,
       }
       const nextVersions = [...oldVersions, archived].slice(-5)
 
+      const nextMeta = parseJson(last.meta_json, {}) || {}
+      if (reqAttemptId) {
+        const list = Array.isArray(nextMeta.replaceAttemptIds) ? nextMeta.replaceAttemptIds : []
+        nextMeta.replaceAttemptIds = [...list, reqAttemptId].slice(-10)
+      }
+
       db.prepare(`
         UPDATE messages
-        SET content = ?, author_id = ?, speaker = ?, interrupted = ?, versions_json = ?, state_delta_json = ?
+        SET content = ?, author_id = ?, speaker = ?, interrupted = ?, versions_json = ?, state_delta_json = ?, meta_json = ?
         WHERE id = ?
       `).run(
         clean,
@@ -1451,6 +1507,7 @@ export function openWorldStore(directory, options = {}) {
         interrupted ? 1 : 0,
         JSON.stringify(nextVersions),
         newSnap ? JSON.stringify(newSnap) : '',
+        JSON.stringify(nextMeta),
         last.id,
       )
       bumpWorld(worldId, user.userId, ts)
@@ -1458,34 +1515,57 @@ export function openWorldStore(directory, options = {}) {
     })
   }
 
-  function restoreLastVersion(user, worldId, sceneId) {
+  function restoreLastVersion(user, worldId, sceneId, { targetMessageId, expectedTurnId, expectedRevision } = {}) {
     return tx(() => {
-      requireWorldRow(user, worldId)
+      const w = requireWorldRow(user, worldId)
+      const sc = db.prepare('SELECT * FROM scenes WHERE id = ? AND world_id = ? AND user_id = ?').get(sceneId, worldId, user.userId)
+      if (!sc) throw new ChatError('未找到目标场景。', 404)
+      if (expectedRevision !== undefined && expectedRevision !== null && Number(expectedRevision) !== w.revision) {
+        throw new ChatError('对话已在另一台设备更新，请同步后再切换版本。', 409)
+      }
+
       const last = db.prepare("SELECT * FROM messages WHERE world_id = ? AND scene_id = ? AND user_id = ? AND channel = 'main' ORDER BY seq DESC LIMIT 1")
         .get(worldId, sceneId, user.userId)
       if (!last || last.role !== 'assistant') throw new ChatError('当前没有可切换的版本。', 400)
+      if (targetMessageId && last.id !== cleanStr(targetMessageId, 64)) {
+        throw new ChatError('目标回复已变化，请先同步最新。', 409)
+      }
+      if (expectedTurnId && last.turn_id !== cleanStr(expectedTurnId, 64)) {
+        throw new ChatError('目标对话轮次已变化，请先同步最新。', 409)
+      }
+      if (!sc.last_undoable_turn_id || last.turn_id !== sc.last_undoable_turn_id) {
+        throw new ChatError('仅支持在当前世界最新一轮切换回复版本，不能倒拨早期剧情时间线。', 409)
+      }
+
       const versions = parseJson(last.versions_json, [])
       if (!versions.length) throw new ChatError('当前没有历史版本。', 400)
 
+      const ts = now()
       const target = versions.at(-1)
+      const currentSnap = parseJson(last.state_delta_json, null)
+      if (currentSnap) revertTurnStateDelta(worldId, user.userId, sceneId, currentSnap, ts)
+      const restoredSnap = target.appliedDelta ? applyTurnStateDelta(worldId, user.userId, sceneId, target.appliedDelta, ts) : null
+
       const currentAsVersion = {
         role: 'assistant',
         content: last.content,
         ...(last.author_id ? { author: last.author_id } : {}),
         ...(last.speaker ? { speaker: last.speaker } : {}),
         ...(last.interrupted ? { interrupted: true } : {}),
+        appliedDelta: currentSnap?.appliedDelta ?? null,
       }
       const nextVersions = [currentAsVersion, ...versions.slice(0, -1)]
-      db.prepare('UPDATE messages SET content = ?, author_id = ?, speaker = ?, interrupted = ?, versions_json = ? WHERE id = ?')
+      db.prepare('UPDATE messages SET content = ?, author_id = ?, speaker = ?, interrupted = ?, versions_json = ?, state_delta_json = ? WHERE id = ?')
         .run(
           target.content,
           target.author || last.author_id,
           target.speaker || last.speaker,
           target.interrupted ? 1 : 0,
           JSON.stringify(nextVersions),
+          restoredSnap ? JSON.stringify(restoredSnap) : '',
           last.id,
         )
-      bumpWorld(worldId, user.userId)
+      bumpWorld(worldId, user.userId, ts)
       return getWorld(user, worldId)
     })
   }
@@ -1797,13 +1877,25 @@ export function openWorldStore(directory, options = {}) {
     if (bundle.format !== 'echo-world-backup') {
       return migrateLegacyBundle(user, bundle, builtInRoster)
     }
-    if (bundle.worlds !== undefined && !Array.isArray(bundle.worlds)) throw new ChatError('备份中的 worlds 格式无效。', 400)
-    if (bundle.templates !== undefined && !Array.isArray(bundle.templates)) throw new ChatError('备份中的 templates 格式无效。', 400)
-    if (bundle.art !== undefined && !Array.isArray(bundle.art)) throw new ChatError('备份中的 art 格式无效。', 400)
+    if (bundle.version !== 2) {
+      throw new ChatError('备份文件版本不受支持或缺失，已中止恢复并保留原存档。', 400)
+    }
+    if (!Array.isArray(bundle.worlds)) {
+      throw new ChatError('备份文件不完整：缺少 worlds 字段，已中止恢复并保留原存档。', 400)
+    }
+    if (!Array.isArray(bundle.templates)) {
+      throw new ChatError('备份文件不完整：缺少 templates 字段，已中止恢复并保留原存档。', 400)
+    }
+    if (!Array.isArray(bundle.art)) {
+      throw new ChatError('备份文件不完整：缺少 art 字段，已中止恢复并保留原存档。', 400)
+    }
+    if (!bundle.prefs || typeof bundle.prefs !== 'object' || Array.isArray(bundle.prefs)) {
+      throw new ChatError('备份文件不完整：缺少 prefs 配置，已中止恢复并保留原存档。', 400)
+    }
 
-    const templatesIn = Array.isArray(bundle.templates) ? bundle.templates : []
-    const worldsIn = Array.isArray(bundle.worlds) ? bundle.worlds : []
-    const artIn = Array.isArray(bundle.art) ? bundle.art.filter(a => a && typeof a === 'object') : []
+    const templatesIn = bundle.templates
+    const worldsIn = bundle.worlds
+    const artIn = bundle.art.filter(a => a && typeof a === 'object')
 
     // 1. Validate quotas and decode all art BEFORE mutating any DB rows or deleting old files.
     const { textBytes: textLimit, artLimit } = quotasFor(user)
@@ -1847,6 +1939,10 @@ export function openWorldStore(directory, options = {}) {
 
         const worldIdMap = new Map()
         const sceneIdMap = new Map()
+        const artIdMap = new Map()
+        for (const item of stagedArt) {
+          if (item.meta?.id) artIdMap.set(item.meta.id, item.artId)
+        }
         if (bundle.prefs) savePrefs(user, bundle.prefs)
         for (const t of templatesIn) upsertTemplate(user, t)
         for (const w of worldsIn) {
@@ -1861,11 +1957,17 @@ export function openWorldStore(directory, options = {}) {
             return {
               ...sceneRest,
               id: newSceneId,
+              wallpaperId: sceneRest.wallpaperId ? (artIdMap.get(sceneRest.wallpaperId) || '') : '',
               messages: rawMsgs.map(({ id: _mid, ...msgRest }) => msgRest),
             }
           })
+          const memoriesIn = (Array.isArray(w.memories) ? w.memories : []).map(m => ({
+            ...m,
+            sourceSceneId: m.sourceSceneId ? (sceneIdMap.get(m.sourceSceneId) || '') : '',
+          }))
           const created = createWorld(user, {
             ...worldRest,
+            memories: memoriesIn,
             scenes: scenesIn,
           })
           if (oldWorldId) worldIdMap.set(oldWorldId, created.id)

@@ -114,10 +114,20 @@ export function worldCompressionRange(scene, messages = [], settings = {}, { man
 
   if (!settings?.autoMemory) return null
   const completedAll = splitTurns(messages, through).filter(t => t.completed)
-  if (completedAll.length < thresholdTurns) return null
+  const unarchivedMsgCount = messages.length - through
+  // Also archive early by complete turns if a large custom threshold in a multi-character
+  // group is approaching the server's 240-message request limit, preventing silent truncation.
+  const nearMessageCap = unarchivedMsgCount >= 220 && completedAll.length > retainTurns
+  if (completedAll.length < thresholdTurns && !nearMessageCap) return null
 
-  const compressCount = completedAll.length - retainTurns
+  let compressCount = completedAll.length - retainTurns
   if (compressCount <= 0) return null
+  if (nearMessageCap) {
+    // Ensure remaining unarchived messages fit comfortably below the 240-message cap
+    while (compressCount < completedAll.length - 1 && (messages.length - completedAll[compressCount - 1].end) > 200) {
+      compressCount++
+    }
+  }
   const targetEnd = completedAll[compressCount - 1].end
   const safeEnd = Math.min(targetEnd, eligibleEnd)
   return safeEnd > through ? [through, safeEnd] : null
@@ -281,6 +291,7 @@ export function buildEnsembleSource({
     }
     if (byScope.world_fact.length) blocks.push(`世界常识：${byScope.world_fact.slice(0, 12).join('；')}`)
     if (byScope.event.length) blocks.push(`全员共知经历：${byScope.event.slice(0, 12).join('；')}`)
+    if (byScope.character_belief.length) blocks.push(`全员共知印象与传闻：${byScope.character_belief.slice(0, 8).join('；')}`)
     if (byScope.promise.length) blocks.push(`待办与约定：${byScope.promise.slice(0, 8).join('；')}`)
     if (byScope.user_pref.length) blocks.push(`玩家公开习惯偏好：${byScope.user_pref.slice(0, 8).join('；')}`)
   }
@@ -415,10 +426,21 @@ export async function compressWorld(world, scene, range, messages, data, signal)
     const base = c.name.split(/[（(]/)[0].trim()
     if (base && !idByName.has(base)) idByName.set(base, c.id)
   }
+  const playerNick = short(data?.nickname, 30)
+  const playerNickLower = playerNick.toLowerCase()
   const resolveCharId = ref => {
     const key = String(ref || '').trim()
-    if (/^(?:玩家|我|用户|player|user)$/i.test(key)) return 'player'
-    return idByName.get(key) || ''
+    if (!key) return ''
+    if (idByName.has(key)) return idByName.get(key)
+    const stripped = key.split(/[（(]/)[0].trim()
+    if (stripped && idByName.has(stripped)) return idByName.get(stripped)
+    if (/^(?:玩家|我|用户|player|user)$/i.test(key) || (stripped && /^(?:玩家|我|用户|player|user)$/i.test(stripped))) {
+      return 'player'
+    }
+    if (playerNick && (key.toLowerCase() === playerNickLower || stripped.toLowerCase() === playerNickLower)) {
+      return 'player'
+    }
+    return ''
   }
 
   const isLockedRelationPair = (idA, idB) => {
@@ -563,6 +585,7 @@ export async function compressWorld(world, scene, range, messages, data, signal)
       if (parts.length < 2) continue
       const fromResolved = resolveCharId(parts[0])
       const toResolved = resolveCharId(parts[1])
+      if (!fromResolved || !toResolved || fromResolved === toResolved) continue
       if (isLockedRelationPair(fromResolved, toResolved)) continue
       const nonPlayerIds = [fromResolved, toResolved].filter(id => id && id !== 'player')
       if (!segIsAll && nonPlayerIds.some(id => !segSet.has(id))) continue
@@ -571,8 +594,10 @@ export async function compressWorld(world, scene, range, messages, data, signal)
         source: 'compressed',
         summary: `更新关系：${pair}`,
         data: {
-          from: parts[0],
-          to: parts[1],
+          fromId: fromResolved,
+          toId: toResolved,
+          from: fromResolved,
+          to: toResolved,
           attitude: state,
           affinity: Math.round(Math.min(100, Math.max(0, Number(item.affinity ?? 50) || 50))),
           source: 'compressed',

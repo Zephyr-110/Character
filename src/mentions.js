@@ -1,10 +1,15 @@
 // Use the same boundaries in autocomplete, the call estimate and the request.
 // A name can be a prefix of another name, or contain punctuation/whitespace.
+// Ignore `@` inside hidden inner thoughts (`〔...〕`) so thoughts never summon speakers.
 export function findMentions(members, text) {
   if (!text.includes('@')) return []
   const sorted = [...members].sort((a,b) => b.name.length - a.name.length)
   const matches = []
-  for (let i = text.indexOf('@'); i >= 0; i = text.indexOf('@',i+1)) {
+  let inThought = false
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '〔') { inThought = true; continue }
+    if (text[i] === '〕') { inThought = false; continue }
+    if (inThought || text[i] !== '@') continue
     if (i && /[\w.+-]/.test(text[i-1])) continue
     const member = sorted.find(m => text.startsWith(m.name,i+1))
     if (!member) {

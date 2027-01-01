@@ -12,6 +12,7 @@ import {
 } from '../epistemic.mjs'
 import { openWorldStore } from '../world-store.mjs'
 import { historyForTurns } from '../src/storage.js'
+import { findMentions, resolveMentions } from '../src/mentions.js'
 import {
   buildEnsembleSource,
   compressWorld,
@@ -715,4 +716,292 @@ test('Issue 7: appendToTurnId keeps retried replies in the exact same turn_id fo
   const undone = store.undoLastTurn(ownerUser, world.id, sceneId)
   assert.equal(undone.restoredInput, '姐，帮我拿一下二楼的书')
   assert.equal(undone.world.messagesByScene[sceneId].length, 0)
+})
+
+// ============================================================================
+// Review 8c7a700 Regression Suite (P1 + P2 + Observations)
+// ============================================================================
+test('Review #2 & #3: replace-last, restore-version & undo bind to exact target/revision/latest-turn and restore state on version switch', async t => {
+  const store = await makeStore(t)
+  const w = store.createWorld(ownerUser, {
+    name: '并发与时间线保护',
+    characters: [
+      { name: '姐姐', persona: '温和' },
+      { name: '堂姐', persona: '爽快' },
+    ],
+    scenes: [
+      { title: '卧室', kind: 'fixed', present: ['姐姐'] },
+      { title: '客厅', kind: 'fixed', present: ['堂姐'] },
+    ],
+  })
+  const bedroom = w.scenes.find(s => s.title === '卧室')
+  const living = w.scenes.find(s => s.title === '客厅')
+  const sis = w.characters.find(c => c.name === '姐姐')
+  const cou = w.characters.find(c => c.name === '堂姐')
+
+  // Turn 1 in bedroom: 19:30 -> 20:30 (+60m)
+  const t1 = store.commitTurn(ownerUser, w.id, bedroom.id, {
+    userMessage: { content: '明天带什么？' },
+    assistantMessages: [{ author: sis.id, speaker: '姐姐', content: '带蓝伞。' }],
+    stateDelta: { timeDeltaMin: 60 },
+    expectedRevision: w.revision,
+  })
+  const m1 = t1.world.messagesByScene[bedroom.id].at(-1)
+  assert.equal(t1.world.clock.hour, 20)
+  assert.equal(t1.world.clock.minute, 30)
+
+  // Device A replaces m1 -> '带绿伞。' (+15m -> 19:45), attemptId = A1, response lost on wire
+  const attemptA1 = randomUUID()
+  const afterReplace = store.replaceLastAssistant(ownerUser, w.id, bedroom.id, {
+    content: '带绿伞。',
+    stateDelta: { timeDeltaMin: 15 },
+    targetMessageId: m1.id,
+    expectedTurnId: t1.turnId,
+    expectedRevision: t1.world.revision,
+    attemptId: attemptA1,
+  })
+  assert.equal(afterReplace.clock.hour, 19)
+  assert.equal(afterReplace.clock.minute, 45)
+
+  // Version switch restores BOTH old text ('带蓝伞。') AND old clock (20:30)!
+  const switchedBack = store.restoreLastVersion(ownerUser, w.id, bedroom.id, {
+    targetMessageId: m1.id,
+    expectedTurnId: t1.turnId,
+    expectedRevision: afterReplace.revision,
+  })
+  assert.equal(switchedBack.messagesByScene[bedroom.id].at(-1).content, '带蓝伞。')
+  assert.equal(switchedBack.clock.hour, 20)
+  assert.equal(switchedBack.clock.minute, 30)
+
+  // Device B commits Turn 2 in bedroom (+61m -> 21:31)
+  const t2 = store.commitTurn(ownerUser, w.id, bedroom.id, {
+    userMessage: { content: '周三几点见？' },
+    assistantMessages: [{ author: sis.id, speaker: '姐姐', content: '下午四点。' }],
+    stateDelta: { timeDeltaMin: 61 },
+    expectedRevision: switchedBack.revision,
+  })
+  assert.equal(t2.world.clock.hour, 21)
+  assert.equal(t2.world.clock.minute, 31)
+
+  // Device A clicks re-save for lost attemptA1 -> MUST deduplicate & NEVER overwrite Device B's '下午四点。' or 21:31!
+  const deduped = store.replaceLastAssistant(ownerUser, w.id, bedroom.id, {
+    content: '带绿伞。',
+    stateDelta: { timeDeltaMin: 15 },
+    targetMessageId: m1.id,
+    expectedTurnId: t1.turnId,
+    expectedRevision: t1.world.revision,
+    attemptId: attemptA1,
+  })
+  assert.equal(deduped.deduplicated, true)
+  assert.equal(deduped.messagesByScene[bedroom.id].at(-1).content, '下午四点。')
+  assert.equal(deduped.clock.hour, 21)
+  assert.equal(deduped.clock.minute, 31)
+
+  // Stale Device A undo (expecting t1.turnId) MUST throw 409 and NOT delete Device B's Turn 2!
+  assert.throws(
+    () => store.undoLastTurn(ownerUser, w.id, bedroom.id, { expectedTurnId: t1.turnId, expectedRevision: t1.world.revision }),
+    err => err.status === 409,
+  )
+  assert.equal(store.getWorld(ownerUser, w.id).messagesByScene[bedroom.id].at(-1).content, '下午四点。')
+
+  // Cross-scene timeline guard (Case 12): Living room advances clock by +120m (21:31 -> 23:31)
+  const t3 = store.commitTurn(ownerUser, w.id, living.id, {
+    userMessage: { content: '客厅第二场' },
+    assistantMessages: [{ author: cou.id, speaker: '堂姐', content: '好呀。' }],
+    stateDelta: { timeDeltaMin: 120 },
+    expectedRevision: t2.world.revision,
+  })
+  assert.equal(t3.world.clock.hour, 23)
+  assert.equal(t3.world.clock.minute, 31)
+
+  // Returning to bedroom with LATEST revision: replacing or restoring bedroom's older message MUST be rejected (409)!
+  const bedLast = t3.world.messagesByScene[bedroom.id].at(-1)
+  assert.throws(
+    () => store.replaceLastAssistant(ownerUser, w.id, bedroom.id, {
+      content: '试图倒拨时间',
+      stateDelta: { timeDeltaMin: 3 },
+      targetMessageId: bedLast.id,
+      expectedTurnId: bedLast.turnId,
+      expectedRevision: t3.world.revision,
+    }),
+    err => err.status === 409,
+  )
+  assert.equal(store.getWorld(ownerUser, w.id).clock.hour, 23)
+  assert.equal(store.getWorld(ownerUser, w.id).clock.minute, 31)
+})
+
+test('Review #4: explicit empty knowers [] stays nobody-knows (never widened to *) on both upsert_memory and createWorld', async t => {
+  const store = await makeStore(t)
+  const w = store.createWorld(ownerUser, {
+    name: '空知情者保护',
+    characters: [
+      { name: '姐姐', persona: '温和' },
+      { name: '堂姐', persona: '爽快' },
+    ],
+    memories: [
+      { scope: 'secret', content: '创世无人知晓秘密', knowers: [] },
+    ],
+  })
+  assert.deepEqual(w.memories[0].knowers, [])
+
+  const { world: w2 } = store.applyWorldOps(ownerUser, w.id, [{
+    op: 'upsert_memory',
+    data: { scope: 'secret', content: '青瓷海鸥', knowers: [] },
+  }])
+  const saved = w2.memories.find(m => m.content === '青瓷海鸥')
+  assert.deepEqual(saved.knowers, [])
+  // Neither character receives it in prepare()
+  for (const ch of w2.characters) {
+    const req = prepare({
+      character: ch,
+      nickname: '漫游者',
+      messages: [{ role: 'user', content: '你知道青瓷海鸥吗？' }],
+      worldMemories: w2.memories,
+    }, provider)
+    assert.ok(!req.messages[0].content.includes('青瓷海鸥'))
+    assert.ok(!req.messages[0].content.includes('创世无人知晓秘密'))
+  }
+})
+
+test('Review #5: incomplete v2 backup missing worlds/templates/art/prefs/version MUST reject without wiping existing saves, and full backup preserves wallpaper & sourceSceneId', async t => {
+  const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const store = await makeStore(t)
+  const one = store.createWorld(ownerUser, {
+    name: '重要存档',
+    characters: [{ name: '姐姐', persona: '温和' }],
+  })
+  const art = store.saveArt(ownerUser, { worldId: one.id, sceneId: one.activeSceneId, prompt: '背景图', dataUrl: TINY_PNG })
+  store.applyWorldOps(ownerUser, one.id, [
+    { op: 'update_scene', data: { sceneId: one.activeSceneId, wallpaperId: art.id } },
+    { op: 'upsert_memory', data: { scope: 'event', content: '客厅记忆', sourceSceneId: one.activeSceneId, sourceSeq: 2, knowers: ['*'] } },
+  ])
+
+  const validBackup = store.exportBackup(ownerUser)
+  for (const key of ['worlds', 'templates', 'art', 'prefs', 'version']) {
+    const bad = structuredClone(validBackup)
+    delete bad[key]
+    assert.throws(() => store.importBackup(ownerUser, bad), err => err.status === 400, `missing ${key} must fail`)
+    assert.equal(store.listWorldSummaries(ownerUser).length, 1, `missing ${key} must NOT wipe existing world`)
+  }
+
+  // Full valid backup restores wallpaperId & memory.sourceSceneId cleanly remapped to new IDs!
+  const restored = store.importBackup(ownerUser, validBackup)
+  const rw = store.getWorld(ownerUser, restored.snapshot.worlds[0].id)
+  const rArt = store.listArt(ownerUser)
+  assert.equal(rArt.length, 1)
+  assert.equal(rw.scenes[0].wallpaperId, rArt[0].id, 'restored wallpaperId must remap to restored art id')
+  assert.equal(rw.memories[0].sourceSceneId, rw.scenes[0].id, 'restored memory sourceSceneId must remap to restored scene id')
+})
+
+test('Review #6: compressWorld resolves player nickname to player ID and skips unparseable relation pairs without aborting archival', async t => {
+  const store = await makeStore(t)
+  let world = store.createWorld(ownerUser, {
+    name: '昵称关系归档测试',
+    characters: [{ name: '姐姐', persona: '温和' }],
+  })
+  const sceneId = world.activeSceneId
+  const sis = world.characters[0]
+  world = store.applyWorldOps(ownerUser, world.id, [
+    { op: 'upsert_relation', data: { from: sis.id, to: 'player', attitude: '亲密', affinity: 65 } },
+  ]).world
+
+  const msgs = [
+    { role: 'user', content: '周末喝茶吧', visibleTo: [sis.id] },
+    { role: 'assistant', author: sis.id, speaker: '姐姐', content: '好呀。', visibleTo: [sis.id] },
+  ]
+  const origFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = origFetch })
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    const pair = body.source.match(/"pair":"([^"]+)"/)?.[1] || '姐姐与漫游者'
+    return new Response(JSON.stringify({
+      text: JSON.stringify({
+        summary: '约好周末喝茶。',
+        events: [{ content: '约好喝茶', scope: 'event', knowers: ['姐姐'] }],
+        relations: [
+          { pair, state: '关心', affinity: 70 },
+          { pair: '不存在的路人与幽灵', state: '奇怪', affinity: 10 },
+        ],
+      }),
+    }) + '\n{"done":true}\n', { status: 200 })
+  }
+
+  const ops = await compressWorld(world, world.scenes[0], [0, 2], msgs, { provider: 'p1', nickname: '漫游者' }, new AbortController().signal)
+  const res = store.applyWorldOps(ownerUser, world.id, ops, { expectedRevision: world.revision })
+  assert.equal(res.world.scenes[0].summaryThrough, 2)
+  assert.ok(res.world.memories.some(m => m.content === '约好喝茶'))
+  assert.equal(res.world.relations.length, 1)
+  assert.equal(res.world.relations[0].affinity, 70)
+  assert.equal(res.world.relations[0].attitude, '关心')
+
+  // Even a direct compressed op with an unparseable party is skipped safely on server without rolling back valid ops
+  const res2 = store.applyWorldOps(ownerUser, res.world.id, [
+    { op: 'upsert_relation', source: 'compressed', data: { from: '不存在', to: '未知', attitude: 'x', respectLock: true } },
+    { op: 'upsert_memory', data: { scope: 'event', content: '有效事件', knowers: ['姐姐'] } },
+  ])
+  assert.ok(res2.world.memories.some(m => m.content === '有效事件'))
+})
+
+test('Review #8 & Observations: reject invalid appendToTurnId, ignore @mention inside thoughts, emit character_belief in ensemble, and auto-archive before 240-msg cap', async t => {
+  const store = await makeStore(t)
+  const w = store.createWorld(ownerUser, {
+    name: '补发与观察项测试',
+    characters: [
+      { name: '姐姐', persona: '温和' },
+      { name: '堂姐', persona: '爽快' },
+    ],
+  })
+  const sceneId = w.activeSceneId
+  const sis = w.characters[0]
+
+  // appendToTurnId pointing to nonexistent or undone turn MUST fail with 409
+  assert.throws(
+    () => store.commitTurn(ownerUser, w.id, sceneId, {
+      appendToTurnId: 'nonexistent-turn-id',
+      userMessage: null,
+      assistantMessages: [{ author: sis.id, speaker: '姐姐', content: '孤儿回复' }],
+    }),
+    err => err.status === 409,
+  )
+
+  const t1 = store.commitTurn(ownerUser, w.id, sceneId, {
+    userMessage: { content: '测试' },
+    assistantMessages: [{ author: sis.id, speaker: '姐姐', content: '收到' }],
+  })
+  store.undoLastTurn(ownerUser, w.id, sceneId)
+  assert.throws(
+    () => store.commitTurn(ownerUser, w.id, sceneId, {
+      appendToTurnId: t1.turnId,
+      userMessage: null,
+      assistantMessages: [{ author: sis.id, speaker: '姐姐', content: '撤回后残留补发' }],
+    }),
+    err => err.status === 409,
+  )
+
+  // @mention inside 〔心声〕 MUST NOT target or summon that character
+  const members = [{ id: 'a', name: '姐姐' }, { id: 'b', name: '堂姐' }]
+  assert.deepEqual(findMentions(members, '我想寄信。〔千万别让 @堂姐 知道〕'), [])
+  assert.equal(resolveMentions(members, '我想寄信。〔千万别让 @堂姐 知道〕').mentions, members)
+  const spokenOnly = findMentions(members, '@姐姐 帮忙拿一下〔别叫 @堂姐 〕')
+  assert.equal(spokenOnly.length, 1)
+  assert.equal(spokenOnly[0].member.id, 'a')
+
+  // Ensemble includes shared character_belief (共同印象与传闻)
+  const ensSrc = buildEnsembleSource({
+    world: { name: '老宅', premise: '日常' },
+    scene: { title: '客厅', presentIds: ['a', 'b'], settings: {} },
+    members,
+    messages: [],
+    publicMemories: [{ id: 'cb1', scope: 'character_belief', content: '邻居老王好像要搬家', knowers: ['*'] }],
+  })
+  assert.ok(ensSrc.includes('邻居老王好像要搬家'))
+
+  // Large custom threshold (48) in a 5-char group archives early before hitting the 240-message cap
+  const heavyMsgs = []
+  for (let i = 0; i < 38; i++) {
+    heavyMsgs.push({ role: 'user', content: `轮${i}` })
+    for (let k = 0; k < 5; k++) heavyMsgs.push({ role: 'assistant', author: `c${k}`, speaker: `角色${k}`, content: `答${i}-${k}` })
+  } // 38 * 6 = 228 messages (>= 220)
+  const earlyRange = worldCompressionRange({ summaryThrough: 0, lastUndoableTurnId: '' }, heavyMsgs, { memory: 16, threshold: 48, autoMemory: true })
+  assert.ok(earlyRange && earlyRange[1] > 0, 'approaching 240-msg cap with autoMemory=true should trigger early complete-turn archival')
 })

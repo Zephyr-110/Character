@@ -55,10 +55,10 @@ export const commitServerTurn = (worldId, sceneId, payload) =>
     body: payload,
   })
 
-export const undoServerTurn = (worldId, sceneId) =>
+export const undoServerTurn = (worldId, sceneId, payload = {}) =>
   requestJson(`/api/worlds/${encodeURIComponent(worldId)}/scenes/${encodeURIComponent(sceneId)}/undo`, {
     method: 'POST',
-    body: {},
+    body: payload,
   })
 
 export const replaceServerLast = (worldId, sceneId, payload) =>
@@ -67,10 +67,10 @@ export const replaceServerLast = (worldId, sceneId, payload) =>
     body: payload,
   })
 
-export const restoreServerVersion = (worldId, sceneId) =>
+export const restoreServerVersion = (worldId, sceneId, payload = {}) =>
   requestJson(`/api/worlds/${encodeURIComponent(worldId)}/scenes/${encodeURIComponent(sceneId)}/restore-version`, {
     method: 'POST',
-    body: {},
+    body: payload,
   })
 
 export const callServerGod = (worldId, payload, signal) =>

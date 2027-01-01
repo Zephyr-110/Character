@@ -733,7 +733,7 @@ test('browser smoke: owner login, invite registration, semantic format rendering
   // Click "重新发送" -> MUST call ONLY 姐姐 (1 request, NOT 3!)
   const reqsBeforeRetry = mockRequests.length
   await browser.evaluate(`Array.from(document.querySelectorAll('.error-box button')).find(b => b.textContent.includes('重新发送')).click()`)
-  await browser.waitFor('document.querySelectorAll(".message").length === 2 && !document.querySelector(".room[aria-busy=true]")')
+  await browser.waitFor('document.querySelectorAll(".message").length === 2 && !!document.querySelector("button[aria-label=\'撤回上一轮\']") && !document.querySelector(".room[aria-busy=true]")')
   assert.equal(mockRequests.length - reqsBeforeRetry, 1, 'Targeted retry in 3-person group MUST call ONLY the 1 targeted speaker, not all 3')
   assert.ok(mockRequests.at(-1).messages[0].content.includes('你就是「姐姐」'), 'Retry MUST call 姐姐 specifically')
 
