@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { createReadStream, existsSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createOwnerAuth, siteOrigin, checkOrigin } from './auth.mjs'
@@ -124,6 +124,56 @@ export async function createEchoServer({
       if (path==='/api/logout' && post) {
         await auth.logout(req,res)
         return json(res,{ok:true})
+      }
+      // Public read-only Android APK metadata & binary download (GET/HEAD only).
+      if (path==='/api/app/android/latest' && (get || head)) {
+        const appDir = join(directory, 'app')
+        const metaPath = join(appDir, 'latest.json')
+        const apkPath = join(appDir, 'echo-latest.apk')
+        let payload = { available: false }
+        try {
+          const [rawMeta, apkInfo] = await Promise.all([readFile(metaPath, 'utf8'), stat(apkPath)])
+          if (apkInfo.isFile() && apkInfo.size > 0) {
+            const parsed = JSON.parse(rawMeta)
+            const versionCode = Number(parsed?.versionCode)
+            const versionName = typeof parsed?.versionName === 'string' ? parsed.versionName.trim() : ''
+            if (Number.isInteger(versionCode) && versionCode > 0 && versionName) {
+              payload = {
+                available: true,
+                versionCode,
+                versionName,
+                notes: typeof parsed.notes === 'string' ? parsed.notes : '',
+                force: Boolean(parsed.force),
+                size: apkInfo.size,
+                downloadUrl: '/api/app/android/apk',
+              }
+            }
+          }
+        } catch { /* missing or invalid metadata returns { available: false } */ }
+        const bodyText = JSON.stringify(payload)
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(bodyText),
+        })
+        return res.end(head ? undefined : bodyText)
+      }
+      if (path==='/api/app/android/apk' && (get || head)) {
+        const apkPath = join(directory, 'app', 'echo-latest.apk')
+        let apkInfo
+        try { apkInfo = await stat(apkPath) } catch { apkInfo = null }
+        if (!apkInfo?.isFile() || apkInfo.size <= 0) {
+          return json(res, { error: '未找到 Android 安装包。' }, 404)
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Disposition': 'attachment; filename="echo-android.apk"',
+          'Content-Length': String(apkInfo.size),
+        })
+        if (head) return res.end()
+        const stream = createReadStream(apkPath)
+        res.once('close', () => { if (!res.writableEnded) stream.destroy() })
+        stream.on('error', () => { if (!res.destroyed) res.destroy() })
+        return stream.pipe(res)
       }
       // Only the sign-in shell is public. Never forward anonymous requests to
       // the SPA, Vite, provider management or any metered operation.

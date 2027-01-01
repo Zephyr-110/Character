@@ -6,3 +6,9 @@ dist/
 *.log
 .echo-local/
 release/Echo-owner.zip
+*.jks
+*.keystore
+*.apk
+android/local.properties
+android/.gradle/
+android/**/build/

@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, Heart, MessageCircle, ImagePlus, Trash2, X, Pencil, Plus, ShieldCheck, Network, Search, Copy, KeyRound, Users, Download, Upload, Lock, Monitor, UserPlus, Eye, EyeOff, ClipboardPaste, RefreshCw, Zap } from 'lucide-react'
+import { Check, ChevronDown, Heart, MessageCircle, ImagePlus, Trash2, X, Pencil, Plus, ShieldCheck, Network, Search, Copy, KeyRound, Users, Download, Upload, Lock, Monitor, UserPlus, Eye, EyeOff, ClipboardPaste, RefreshCw, Zap, Smartphone } from 'lucide-react'
 import { categories, roster } from './characters'
 import { IconBtn, Portrait } from './discover'
 import { avatarFrom, blankCharacter, albumCount, chatProfile, preview } from './storage'
@@ -8,6 +8,7 @@ import { api, signOut, reauthenticate } from './session'
 import { parseMessage } from './message-format.js'
 import { normalizeRelay, relayEndpoint, sanitizeApiKey } from '../relay.mjs'
 import { useBackOverlay } from './back-stack.js'
+import { fetchAndroidLatest, getAndroidVersion, installUpdate, isAndroidApp, saveFile, textToBase64 } from './native-bridge.js'
 
 export function allowDiscard(scope=document) {
   const dirty = scope === document ? document.querySelector('dialog[open][data-dirty]') : scope.matches('[data-dirty]')
@@ -20,9 +21,10 @@ export function CancelButton({close, children='取消', ...props}) {
   }}>{children}</button>
 }
 
-export function Dialog({ title, close, children, dirty=false, origin, className='' }) {
+export function Dialog({ title, close, children, dirty=false, origin, className='', closable=true }) {
   const ref = useRef(null)
   async function dismiss() {
+    if (!closable) return
     const dialog = ref.current
     if (!dialog || dialog.dataset.leaving || !allowDiscard(dialog)) return
     if (origin) {
@@ -33,7 +35,7 @@ export function Dialog({ title, close, children, dirty=false, origin, className=
     }
     close()
   }
-  useBackOverlay(true, dismiss)
+  useBackOverlay(closable, dismiss)
   useLayoutEffect(() => {
     const dialog = ref.current
     dialog.showModal()
@@ -44,10 +46,43 @@ export function Dialog({ title, close, children, dirty=false, origin, className=
     aria-label={title} data-dirty={dirty || undefined} onCancel={e=>{ e.preventDefault(); dismiss() }}
     onClick={e => e.target === e.currentTarget && dismiss()}>
     <div className="dialog-panel">
-      <div className="dialog-head"><h2>{title}</h2><IconBtn label="关闭" onClick={dismiss}><X size={20}/></IconBtn></div>
+      <div className="dialog-head"><h2>{title}</h2>{closable && <IconBtn label="关闭" onClick={dismiss}><X size={20}/></IconBtn>}</div>
       {children}
     </div>
   </dialog>
+}
+
+export function AndroidUpdateDialog({ update, localVersion, close }) {
+  const [started, setStarted] = useState(false)
+  const forced = Boolean(update?.force)
+
+  function handleUpdate() {
+    setStarted(true)
+    installUpdate(update.downloadUrl || '/api/app/android/apk')
+    if (!forced) close()
+  }
+
+  function handleLater() {
+    if (forced) return
+    try { localStorage.setItem('echo.android.update.dismissed', String(update.versionCode)) } catch { /* ignore */ }
+    close()
+  }
+
+  return <Dialog title={forced ? '需要更新客户端' : '发现新版本'} close={close} closable={!forced}>
+    <div className="world-form">
+      <p className="tip">
+        <strong>Echo Android v{update.versionName}</strong>
+        {localVersion?.versionName ? `（当前 v${localVersion.versionName}）` : ''}
+        {update.size ? ` · ${formatBytes(update.size)}` : ''}
+      </p>
+      {update.notes ? <div className="update-notes">{update.notes}</div> : <p className="tip">包含最新功能优化与问题修复，建议更新。</p>}
+      {started && <p className="ok-note" role="status">已启动后台下载，完成后将自动拉起系统安装界面。</p>}
+      <div className="actions">
+        {!forced && <button type="button" className="secondary" onClick={handleLater}>稍后提醒</button>}
+        <button type="button" className="primary" onClick={handleUpdate}><Download size={15}/>立即更新</button>
+      </div>
+    </div>
+  </Dialog>
 }
 
 export function RolePreview({ c, origin, returning, favorite, favorites, openChat, onImportToWorld, hasWorlds, close }) {
@@ -849,6 +884,38 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
   const [backupMsg, setBackupMsg] = useState({ type: '', text: '' })
   const [backupBusy, setBackupBusy] = useState(false)
   const importInputRef = useRef(null)
+  const inAndroidApp = isAndroidApp()
+  const [localAppVer] = useState(() => getAndroidVersion())
+  const [androidLatest, setAndroidLatest] = useState(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateMsg, setUpdateMsg] = useState('')
+
+  useEffect(() => {
+    let active = true
+    fetchAndroidLatest().then(info => {
+      if (active) setAndroidLatest(info)
+    })
+    return () => { active = false }
+  }, [])
+
+  async function handleCheckAndroidUpdate() {
+    if (checkingUpdate) return
+    setCheckingUpdate(true)
+    setUpdateMsg('')
+    try {
+      const info = await fetchAndroidLatest()
+      setAndroidLatest(info)
+      if (!info?.available) {
+        setUpdateMsg('暂未发布新的 Android 客户端安装包。')
+      } else if (localAppVer && info.versionCode > localAppVer.versionCode) {
+        setUpdateMsg(`发现新版本 v${info.versionName}，可点击下方按钮立即更新。`)
+      } else {
+        setUpdateMsg('当前已是最新版本。')
+      }
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
   const [prefs, setPrefs] = useState(() => {
     const imageProvider = validModel(data.imageProvider, 'image')
     return {
@@ -879,11 +946,8 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
     try {
       const bundle = await exportServerBackup()
       const stamp = new Date().toISOString().slice(0, 10)
-      const link = document.createElement('a')
-      link.download = `Echo-世界备份-${user.username}-${stamp}.json`
-      link.href = URL.createObjectURL(new Blob([JSON.stringify(bundle)], { type: 'application/json' }))
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(link.href), 10000)
+      const filename = `Echo-世界备份-${user.username}-${stamp}.json`
+      saveFile(filename, 'application/json', textToBase64(JSON.stringify(bundle)))
       setBackupMsg({ type: 'ok', text: `已导出 ${bundle.worlds?.length || 0} 个世界、${bundle.templates?.length || 0} 个自建角色和 ${bundle.art?.length || 0} 张相册图片。` })
     } catch (err) {
       setBackupMsg({ type: 'error', text: err.message || '导出失败，请重试。' })
@@ -1028,6 +1092,47 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
       </div>
       {backupMsg.text && <p className={backupMsg.type === 'error' ? 'error' : 'ok-note'} role={backupMsg.type === 'error' ? 'alert' : 'status'}>{backupMsg.text}</p>}
     </details>
+    {(inAndroidApp || androidLatest?.available) && <details className="pref-section">
+      <summary>
+        <span>Android 客户端</span>
+        <small>
+          {inAndroidApp
+            ? `v${localAppVer?.versionName || '未知'}${androidLatest?.available && localAppVer && androidLatest.versionCode > localAppVer.versionCode ? ` · 有新版 v${androidLatest.versionName}` : ''}`
+            : `v${androidLatest.versionName}${androidLatest.size ? ` · ${formatBytes(androidLatest.size)}` : ''}`}
+        </small>
+        <ChevronDown size={16}/>
+      </summary>
+      {inAndroidApp ? <>
+        <p className="tip">当前运行在 Echo Android 客户端（v{localAppVer?.versionName || '未知'}）。</p>
+        {androidLatest?.available && localAppVer && androidLatest.versionCode > localAppVer.versionCode && <>
+          <p className="ok-note">最新版本：v{androidLatest.versionName}{androidLatest.size ? ` · ${formatBytes(androidLatest.size)}` : ''}</p>
+          {androidLatest.notes && <div className="update-notes">{androidLatest.notes}</div>}
+        </>}
+        {updateMsg && <p className="tip" role="status">{updateMsg}</p>}
+        <div className="backup-actions">
+          <button type="button" className="secondary" disabled={checkingUpdate} onClick={handleCheckAndroidUpdate}>
+            <RefreshCw size={15} className={checkingUpdate ? 'spin' : ''}/>{checkingUpdate ? '检查中…' : '检查更新'}
+          </button>
+          {androidLatest?.available && localAppVer && androidLatest.versionCode > localAppVer.versionCode && (
+            <button type="button" className="primary" onClick={() => installUpdate(androidLatest.downloadUrl || '/api/app/android/apk')}>
+              <Download size={15}/>立即更新
+            </button>
+          )}
+        </div>
+      </> : <>
+        <p className="tip">
+          最新版本：v{androidLatest.versionName}
+          {androidLatest.size ? ` · ${formatBytes(androidLatest.size)}` : ''}
+          ，安装后可直接免浏览器访问本站并支持原生保存文件与自动更新。
+        </p>
+        {androidLatest.notes && <div className="update-notes">{androidLatest.notes}</div>}
+        <div className="backup-actions">
+          <button type="button" className="secondary" onClick={() => installUpdate(androidLatest.downloadUrl || '/api/app/android/apk')}>
+            <Smartphone size={15}/>下载 Android 客户端
+          </button>
+        </div>
+      </>}
+    </details>}
     <p className="tip">所选服务将收到相应用途的剧情、资料或绘图描述。各账号的模型配置与密钥彼此隔离，自动压缩、向量检索和绘图可能产生额外费用。</p>
     <div className="actions"><CancelButton close={close}/><button className="primary" disabled={!nickname.trim()}>保存设置</button></div>
   </form></Dialog>

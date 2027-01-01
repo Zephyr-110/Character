@@ -300,6 +300,10 @@
 .pending-save-actions { display:flex; flex-wrap:wrap; gap:8px }
 .pending-save-actions button { height:36px; padding:0 14px; font-size:13px; gap:6px }
 .error-box-actions { display:flex; align-items:center; gap:6px; flex:none }
+.update-notes {
+  padding:10px 12px; border-radius:11px; background:#20222a; border:1px solid #303443;
+  font-size:12.5px; line-height:1.6; color:#d7dcee; white-space:pre-wrap; max-height:180px; overflow:auto;
+}
 
 @media(max-width:1080px) {
   .bio.god-mode { width:min(360px,92vw) }

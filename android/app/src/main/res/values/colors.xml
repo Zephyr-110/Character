@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="echo_bg">#10111B</color>
+    <color name="echo_surface">#181B2A</color>
+    <color name="echo_mint">#8DF2D2</color>
+    <color name="echo_text">#EEF2FF</color>
+    <color name="echo_muted">#9BA4BF</color>
+    <color name="echo_ink_dark">#061A17</color>
+</resources>

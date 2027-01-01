@@ -38,6 +38,22 @@ export function createAuth(motion) {
   const statusLabel = document.querySelector('#status-label')
   const loginCaps = document.querySelector('#login-caps')
   const regCaps = document.querySelector('#reg-caps')
+  const androidDownload = document.querySelector('#android-download')
+  const androidDownloadLabel = document.querySelector('#android-download-label')
+
+  async function checkAndroidApk() {
+    if (!androidDownload || window.AndroidBridge) return
+    try {
+      const res = await fetch('/api/app/android/latest', { cache: 'no-store' })
+      if (!res.ok) return
+      const info = await res.json()
+      if (info?.available === true && info.versionName) {
+        if (androidDownloadLabel) androidDownloadLabel.textContent = `下载 Android 客户端（v${info.versionName}）`
+        androidDownload.href = info.downloadUrl || '/api/app/android/apk'
+        androidDownload.hidden = false
+      }
+    } catch { /* keep hidden when unavailable */ }
+  }
 
   const validation = bindValidationUI({
     username, password, loginCaps,
@@ -173,6 +189,7 @@ export function createAuth(motion) {
     setStatus('pending', '连接中')
     setupPanel.hidden = true
     retry.hidden = true
+    checkAndroidApk()
     try {
       const state = await session()
       if (state.authenticated) return location.replace('/')

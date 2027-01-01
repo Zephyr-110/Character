@@ -4,7 +4,8 @@ import { roster } from './characters'
 import { newScenario } from './scenarios'
 import { configureStorage } from './storage'
 import { Sidebar, MobileNav, Discover, tabIndexOf } from './discover'
-import { Dialog, RolePreview, Editor, SettingsDialog, GroupEditor, ThreadDialog, ReauthDialog } from './dialogs'
+import { Dialog, RolePreview, Editor, SettingsDialog, GroupEditor, ThreadDialog, ReauthDialog, AndroidUpdateDialog } from './dialogs'
+import { fetchAndroidLatest, getAndroidVersion, isAndroidApp } from './native-bridge.js'
 import { Conversation } from './conversation'
 import { Worlds } from './worlds'
 import { CreateWorldDialog, ImportRoleToWorldDialog, ImportWorldDialog } from './world-dialogs'
@@ -122,6 +123,23 @@ function App({ initialSnap, initialModels, user }) {
     try { return sessionStorage.getItem(`echo.legacy.dismiss.${user.id}`) === '1' } catch { return false }
   })
   const [migrating, setMigrating] = useState(false)
+  const [androidUpdate, setAndroidUpdate] = useState(null)
+
+  useEffect(() => {
+    if (!isAndroidApp()) return
+    const local = getAndroidVersion()
+    if (!local) return
+    let active = true
+    fetchAndroidLatest().then(remote => {
+      if (!active || !remote?.available || remote.versionCode <= local.versionCode) return
+      let dismissed = 0
+      try { dismissed = Number(localStorage.getItem('echo.android.update.dismissed') || 0) } catch { /* ignore */ }
+      if (remote.force || dismissed !== remote.versionCode) {
+        setAndroidUpdate({ update: remote, localVersion: local })
+      }
+    })
+    return () => { active = false }
+  }, [])
 
   const appRef = useRef(null)
   const queryRef = useRef(null)
@@ -721,6 +739,7 @@ function App({ initialSnap, initialModels, user }) {
       <p className="tip">将永久删除这个自建角色模板。已创建的世界里已导入的人物和剧情不会受影响。</p>
       <div className="actions"><button className="secondary" onClick={close}>取消</button><button className="delete" onClick={removeDialogTarget}>确认删除</button></div>
     </Dialog>}
+    {androidUpdate && <AndroidUpdateDialog update={androidUpdate.update} localVersion={androidUpdate.localVersion} close={() => setAndroidUpdate(null)}/>}
   </div>
 }
 

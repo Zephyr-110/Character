@@ -5,6 +5,7 @@ import { Portrait, IconBtn } from './discover'
 import { referenceFrom, pictures, storePicture, deletePicture, updateAlbum } from './storage'
 import { listServerArt, updateServerArt, deleteServerArt } from './world-api'
 import { storyOf, compressionRange, compress, scenePrompt, refine, generate } from './story'
+import { blobToBase64, saveFile } from './native-bridge.js'
 
 function useJob() {
   const [busy,working]=useState('')
@@ -146,6 +147,25 @@ export function ArtStudio({thread,worldId,sceneId,c,at,data,models,close,setting
     if(thread.wallpaper===view.id)update(null,{wallpaper:''})
     syncPicture(view,true);inspect(null);setConfirm(false)
   }
+  const downloadImage = async () => {
+    if (!view?.image) return
+    const src = view.image
+    if (src.startsWith('data:')) {
+      const match = src.match(/^data:([^;]+);base64,(.+)$/)
+      if (!match) throw Error('图片格式无效。')
+      const mime = match[1]
+      const ext = mime.split('/')[1]?.replace('jpeg', 'jpg') || 'png'
+      saveFile(`Echo-${view.time}.${ext}`, mime, match[2])
+      return
+    }
+    const res = await fetch(src, { cache: 'no-store' })
+    if (!res.ok) throw Error('无法下载图片，请稍后重试。')
+    const blob = await res.blob()
+    const mime = blob.type || 'image/webp'
+    const ext = mime.split('/')[1]?.replace('jpeg', 'jpg') || 'webp'
+    const base64 = await blobToBase64(blob)
+    saveFile(`Echo-${view.time}.${ext}`, mime, base64)
+  }
   return <Dialog dirty={prompt!==savedPrompt || !!busy} title="场景画室" close={close}>
     <div className="studio-tabs"><button disabled={!!busy} aria-pressed={tab==='create'} onClick={()=>choose('create')}><WandSparkles size={16}/>绘制</button>
       <button disabled={!!busy} aria-pressed={tab==='album'} onClick={()=>{choose('album');inspect(null);setConfirm(false)}}><ImagePlus size={16}/>相册</button></div>
@@ -166,7 +186,7 @@ export function ArtStudio({thread,worldId,sceneId,c,at,data,models,close,setting
       <img className="art-preview" src={view.image} alt="场景预览"/>
       <div className="paint-actions"><button className="text-btn" onClick={()=>{inspect(null);setConfirm(false)}}>返回相册</button>
         <IconBtn label="收藏图片" aria-pressed={!!view.star} onClick={()=>run('保存中…',()=>change({star:!view.star}))}><Heart size={17} fill={view.star?'currentColor':'none'}/></IconBtn>
-        <a className="icon-btn" aria-label="下载图片" download={`Echo-${view.time}.${view.image.startsWith('data:') ? view.image.split(';')[0].split('/')[1] : 'webp'}`} href={view.image}><Download size={17}/></a>
+        <IconBtn label="下载图片" onClick={()=>run('准备下载…', downloadImage)}><Download size={17}/></IconBtn>
         <button className="text-btn" onClick={()=>{choose('create');setPrompt(view.prompt);setSize(view.size);setConfirm(false)}}><RefreshCw size={14}/>重绘</button>
         <button className="text-btn danger" aria-label={confirm?'确认删除图片':'删除图片'} onClick={()=>run('删除中…',remove)}>{confirm?'确定？':<Trash2 size={16}/>}</button>
       </div>

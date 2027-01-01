@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Echo</string>
+    <string name="offline_title">暂时无法连接到 Echo</string>
+    <string name="offline_desc">请检查网络连接后点击下方按钮重试。</string>
+    <string name="retry_load">重新加载</string>
+</resources>
