@@ -10,6 +10,7 @@ import { act, islandCharacter, islandIntro, islandPath, islandThread, letters, n
 import { previewMessageText } from './message-format.js'
 import { readingSettings } from './reading.js'
 import { useScrollReveal } from './reveal.js'
+import { breatheVars } from './live-portraits.jsx'
 import xia from './island/xia.svg'
 import yan from './island/yan.svg'
 import mo from './island/mo.svg'
@@ -41,9 +42,9 @@ function HuidengSection({ save, visit, bag, reset, savingPaused, showThoughts })
     </section>
     {end && <p className="island-after" role="status"><Feather size={17}/>{end.echo}</p>}
     <div className="island-heading"><h2><UsersRound size={20}/>岛上居民</h2><span>{end ? '可以继续和他们聊聊' : '私聊互不可见'}</span></div>
-    <div className="island-people">{residents.map(r => {
+    <div className="island-people">{residents.map((r, idx) => {
       const last = save.chats[r.id]?.at(-1)
-      return <button className="islander" data-reveal="" key={r.id} aria-label={'拜访' + r.name} onClick={() => visit(r)}>
+      return <button className="islander" data-reveal="" style={breatheVars(r.id, idx)} key={r.id} aria-label={'拜访' + r.name} onClick={() => visit(r)}>
         <img src={portraits[r.id]} alt=""/>
         <span className="islander-bio"><strong>{r.name}<small>{r.subtitle}</small></strong>
           <span><MapPin size={13}/>{r.place}</span>
@@ -99,11 +100,11 @@ function Overview({
             <button type="button" className="secondary" onClick={importWorld}><Upload size={15}/>导入世界设定包</button>
           </div>
         </div> : <div className="world-grid">
-          {userWorlds.map(w => {
+          {userWorlds.map((w, idx) => {
             const castProfile = w.castPreview?.length > 1
               ? { members: w.castPreview }
               : (w.castPreview?.[0] || { image: '/portraits/mio.webp', position: '50% 30%' })
-            return <article key={w.id} className="world-card" data-reveal="">
+            return <article key={w.id} className="world-card" data-reveal="" style={breatheVars(w.id, idx)}>
               <button type="button" className="world-card-main" onClick={() => openWorld(w.id)}>
                 <div className="world-card-head">
                   <Portrait c={castProfile} className="world-card-avatar"/>

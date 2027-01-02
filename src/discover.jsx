@@ -12,6 +12,7 @@ import { scenarios } from './scenarios'
 import { chatProfile, preview } from './storage'
 import { plainMessageText, previewMessageText, speechMessageText } from './message-format.js'
 import { triggerHaptic } from './native-bridge.js'
+import { LivePortraitMedia, LivePortraitPool, breatheVars } from './live-portraits.jsx'
 
 const categoryIcons = { '全部':LayoutGrid, '新面孔':Sparkles, '日常陪伴':Coffee, '奇幻冒险':Orbit, '心动剧情':Heart, '悬疑推理':Search, '游戏搭子':Gamepad2 }
 function Category({value}) {
@@ -124,12 +125,20 @@ function previewRole(e, c, modal) {
   modal({ kind:'preview', c, origin:{ x:box.left + box.width / 2, y:box.top + box.height / 2 } })
 }
 
-function Poster({ index, offset, data, openChat, modal }) {
+function Poster({ index, offset, data, openChat, modal, livePortraits }) {
   const c = featured[index]
   const continuing = data.threads.some(t => t.owner === c.id)
   return <div className={`poster hero-${c.id}`} style={{ '--tint':c.tint, left:`${offset * 100}%` }}
     inert={offset !== 0} aria-hidden={offset !== 0}>
-    <img className="hero-img" draggable={false} style={{ objectPosition:c.bannerPosition || c.position }} src={c.image} alt=""/>
+    <LivePortraitMedia
+      c={c}
+      liveSrc={livePortraits?.[c.id]}
+      slotId={`hero-${c.id}`}
+      kind="hero"
+      className="hero-img"
+      style={{ objectPosition: c.bannerPosition || c.position }}
+      activeOverride={offset === 0 ? undefined : false}
+    />
     <svg className="orbit" viewBox="0 0 480 320" aria-hidden="true" fill="none">
       <ellipse cx="164" cy="180" rx="296" ry="111" transform="rotate(-28 164 180)" stroke="currentColor"/>
       <path d="M349 28q1 12 12 13-11 1-12 13-1-12-12-13 11-1 12-13M78 272q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9" fill="white"/>
@@ -147,7 +156,7 @@ function Poster({ index, offset, data, openChat, modal }) {
   </div>
 }
 
-function Feature({ openChat, index, setIndex, data, modal }) {
+function Feature({ openChat, index, setIndex, data, modal, livePortraits }) {
   const { track, slide, handlers } = useCarousel(index, featured.length, setIndex)
   function drift(e) {
     if (e.buttons || e.pointerType !== 'mouse' || matchMedia('(prefers-reduced-motion:reduce)').matches) return
@@ -163,7 +172,7 @@ function Feature({ openChat, index, setIndex, data, modal }) {
     <div className="poster-track" ref={track} onPointerMove={drift} aria-live="polite" aria-atomic="true">
       {[-1,0,1].map(offset => {
         const i = wrap(index + offset, featured.length)
-        return <Poster key={featured[i].id} index={i} {...{ offset, data, openChat, modal }}/>
+        return <Poster key={featured[i].id} index={i} {...{ offset, data, openChat, modal, livePortraits }}/>
       })}
     </div>
     <div className="slides">
@@ -175,11 +184,11 @@ function Feature({ openChat, index, setIndex, data, modal }) {
   </section>
 }
 
-function Card({ c, openChat, favorites, favorite, edit, inspect, order }) {
+function Card({ c, openChat, favorites, favorite, edit, inspect, order, liveSrc }) {
   const line = c.quote || (speechMessageText(c.greeting) || previewMessageText(c.greeting)).split('\n')[0]
-  return <article className="card" data-reveal="" style={{'--order':Math.min(order,7)}}>
+  return <article className="card" data-reveal="" style={{ '--order': Math.min(order, 7), ...breatheVars(c.id, order) }}>
     <button className="card-main" onClick={() => openChat(c)} aria-label={`与${c.name}聊天`}>
-      <Portrait c={c} loading="lazy"/>
+      <LivePortraitMedia c={c} liveSrc={liveSrc} slotId={`card-${c.id}`} kind="card" className="card-media" loading="lazy"/>
       <span className="card-info"><strong>{c.name}</strong><ArrowUpRight size={18}/><span>{c.subtitle}</span>
         {line && <span className="card-line">“{line}”</span>}
       </span>
@@ -192,8 +201,8 @@ function Card({ c, openChat, favorites, favorite, edit, inspect, order }) {
 
 const matches = (c, q) => [c.name, c.subtitle, plainMessageText(c.greeting), ...c.tags].join(' ').toLowerCase().includes(q)
 
-export function ScenarioCard({ script, startScenario, disabled }) {
-  return <button className="scenario-card" data-reveal="" aria-label={`开新局：${script.name}`} disabled={disabled} onClick={() => startScenario(script)}>
+export function ScenarioCard({ script, startScenario, disabled, order = 0 }) {
+  return <button className="scenario-card" data-reveal="" style={breatheVars(script.name, order)} aria-label={`开新局：${script.name}`} disabled={disabled} onClick={() => startScenario(script)}>
     <span className="scenario-art">{script.cast.map(({ character }) => <Portrait key={character.id} c={character} loading="lazy"/>)}</span>
     <span className="scenario-title">{script.name}<small>{script.genre}</small></span>
     <span className="scenario-hook">{script.hook}</span>
@@ -204,7 +213,7 @@ export function ScenarioCard({ script, startScenario, disabled }) {
 function ScenarioShelf({ items, startScenario, createGroup }) {
   return <div className="scenario-shelf">
     <div className="scenario-grid">
-      {items.map(script => <ScenarioCard key={script.name} {...{ script, startScenario }}/>)}
+      {items.map((script, idx) => <ScenarioCard key={script.name} order={idx} {...{ script, startScenario }}/>)}
       {createGroup && <button className="scenario-card free-group" data-reveal="" onClick={createGroup} aria-label="发起群聊">
         <Plus size={22}/><strong>发起群聊</strong><span>自选 2–6 位角色，写下你的开场。</span>
       </button>}
@@ -212,7 +221,7 @@ function ScenarioShelf({ items, startScenario, createGroup }) {
   </div>
 }
 
-export function Discover({ page, data, characters, go, modal, openChat, openThread, startScenario, favorite, toggle, collapsed, queryRef, views }) {
+export function Discover({ page, data, characters, go, modal, openChat, openThread, startScenario, favorite, toggle, collapsed, queryRef, views, livePortraits = {}, livePaused = false }) {
   const [saved] = useState(() => views.get(page) || {})
   const [query, setQuery] = useState(saved.query ?? '')
   const [tag, setTag] = useState(saved.tag ?? '全部')
@@ -288,7 +297,7 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
   const browseScene = appearance.scenery === 'plain' ? 'harbor' : appearance.scenery
   useScrollReveal(browse, `${page}:${tag}:${batch}:${groupTab}:${q}:${visible.length}:${chats.length}:${scripts.length}`)
   // Keep the sky visible until the sticky controls overlap the scrolling cards.
-  return <div className="browse-shell"><SceneryLayer scene={browseScene} active={appearance.motion} variant="browse"/><div className="browse" ref={browse}
+  return <div className="browse-shell"><SceneryLayer scene={browseScene} active={appearance.motion} variant="browse"/><LivePortraitPool containerRef={browse} paused={livePaused}><div className="browse" ref={browse}
     onScroll={e => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 0)}><div className="container">
     <header className="topbar" ref={header}>
       <MenuBtn {...{ toggle, collapsed }}/><h2>{pages[page].label}</h2>
@@ -304,7 +313,7 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
         page === 'mine' ? <button className="random" onClick={() => modal({ kind:'edit' })} aria-label="创建角色"><Plus size={19}/><span>创建角色</span></button> :
         <button className="random" disabled={!visible.length} onClick={() => openChat(visible[Math.floor(Math.random() * visible.length)])} title="从当前结果中随机遇见" aria-label="随机遇见"><Dices size={19}/><span>随机遇见</span></button>}
     </header>
-    {home && !q && <Feature {...{ openChat, index, setIndex, data, modal }}/>}
+    {home && !q && <Feature {...{ openChat, index, setIndex, data, modal, livePortraits }}/>}
     {home && <>
       <div className="section-title" ref={section}><h2><Sparkles size={22}/>{q ? '搜索结果' : '为你推荐'}<small aria-live="polite">{visible.length} 位</small></h2>
         {!q && <div className="discover-tools">
@@ -339,16 +348,16 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
       <p>{q ? '换一个关键词或清空筛选试试' : page === 'mine' ? '为角色写下性格、故事和第一句问候。' : page === 'favorites' ? '点击角色卡上的爱心，就能在这里找到他们。' : groups ? '从一个剧本开局，或点右上角自选成员。' : '选择一位角色，开始你们的故事。'}</p>
       <button className="primary" onClick={() => { if (q) { search(''); setTag('全部'); if (filters.current) filters.current.scrollLeft = 0 } else if (groups) switchTab('scripts'); else if (page === 'mine') modal({ kind: 'edit' }); else go('home') }}>
         {q ? '清空筛选' : groups ? '挑选剧本' : page === 'mine' ? '创建角色' : '发现角色'}<ArrowRight size={16}/></button>
-    </div> : history ? !showScripts && <div className="thread-list">{chats.map(({ t, c, hit }) =>
-      <div className="thread" data-reveal="" key={t.id}>
+    </div> : history ? !showScripts && <div className="thread-list">{chats.map(({ t, c, hit }, idx) =>
+      <div className="thread" data-reveal="" style={breatheVars(t.id, idx)} key={t.id}>
         <button onClick={() => openThread(t.id,hit && q)}><Portrait c={c}/><span><b>{t.title || c.name}{t.branch && <i className="group-count">{t.branch}</i>}{t.group && <i className="group-count">群聊 · {c.members.length} 位角色</i>}</b>
           <small>{t.title && c.name+' · '}{hit ? <HitPreview text={previewMessageText(hit.content, { includeThoughts })} query={q}/> : preview(t, { includeThoughts })}</small></span>
           <time><Clock3 size={14}/>{formatThreadTime(t.time)}</time>
         </button><IconBtn label={'重命名与'+c.name+'的对话'} onClick={()=>modal({kind:'rename',id:t.id})}><Pencil size={16}/></IconBtn>
         <IconBtn label={`删除与${c.name}的对话`} onClick={() => modal({ kind:'deleteThread', id:t.id })}><Trash2 size={17}/></IconBtn>
-      </div>)}</div> : <div className="grid" key={batch+':'+tag}>{visible.map((c,i) => <Card order={i} key={c.id} {...{ c, favorite, openChat, favorites:data.favorites }}
+      </div>)}</div> : <div className="grid" key={batch+':'+tag}>{visible.map((c,i) => <Card order={i} key={c.id} liveSrc={livePortraits[c.id]} {...{ c, favorite, openChat, favorites:data.favorites }}
         inspect={e => previewRole(e, c, modal)} edit={page === 'mine' && (() => modal({ kind: 'edit', c }))}/>)}</div>}
-  </div></div></div>
+  </div></div></LivePortraitPool></div>
 }
 
 function HitPreview({text,query}) {

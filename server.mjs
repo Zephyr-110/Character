@@ -1,5 +1,5 @@
 import { createServer } from 'node:http'
-import { readFile, stat } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { createReadStream, existsSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +13,7 @@ import { roster } from './src/characters.js'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
-  '.svg': 'image/svg+xml', '.webp': 'image/webp' }
+  '.svg': 'image/svg+xml', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm' }
 const json = (res, value, status = 200) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(value))
@@ -385,16 +385,75 @@ export async function createEchoServer({
       if (path==='/api/migrate-legacy' && post) {
         return json(res, worlds.migrateLegacyBundle(signedIn, await body(req, 48 * 1024 * 1024), roster))
       }
+      if (path==='/api/portraits/live' && (get || head)) {
+        const live = {}
+        try {
+          const entries = await readdir(join(assets, 'portraits'))
+          for (const name of entries) {
+            const match = name.match(/^([a-z0-9_-]+)\.(mp4|webm)$/i)
+            if (!match) continue
+            const id = match[1].toLowerCase()
+            const ext = match[2].toLowerCase()
+            if (!live[id] || ext === 'mp4') live[id] = `/portraits/${name}`
+          }
+        } catch { /* directory optional */ }
+        const bodyText = JSON.stringify({ live })
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(bodyText),
+        })
+        return res.end(head ? undefined : bodyText)
+      }
       if (path.startsWith('/api/')) return json(res, { error: '未找到接口。' }, 404)
 
       if (!get && !head) return json(res,{},405)
       if (vite && signedIn) return vite.middlewares(req,res)
-      res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'")
+      res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'")
       const file=home ? (signedIn?'/index.html':'/owner.html') : path
       const type=types[extname(file)]
       if (!type || !(home || loginAsset || /^\/(?:assets|portraits)\/[\w.-]+$/.test(file))) return json(res,{},404)
       const absolute=join(assets,file)
-      if (!(await stat(absolute)).isFile()) return json(res,{},404)
+      const info=await stat(absolute)
+      if (!info.isFile()) return json(res,{},404)
+      if (type.startsWith('video/')) {
+        const size = info.size
+        const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range.trim() : ''
+        const baseHeaders = {
+          'Content-Type': type,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'private, max-age=604800',
+        }
+        if (rangeHeader) {
+          const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/)
+          if (!match || (!match[1] && !match[2])) {
+            res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${size}` })
+            return res.end()
+          }
+          let start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]))
+          let end = match[2] && match[1] ? Number(match[2]) : size - 1
+          if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= size || end < start) {
+            res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${size}` })
+            return res.end()
+          }
+          end = Math.min(end, size - 1)
+          res.writeHead(206, {
+            ...baseHeaders,
+            'Content-Range': `bytes ${start}-${end}/${size}`,
+            'Content-Length': String(end - start + 1),
+          })
+          if (head) return res.end()
+          const stream = createReadStream(absolute, { start, end })
+          res.once('close', () => { if (!res.writableEnded) stream.destroy() })
+          stream.on('error', () => { if (!res.destroyed) res.destroy() })
+          return stream.pipe(res)
+        }
+        res.writeHead(200, { ...baseHeaders, 'Content-Length': String(size) })
+        if (head) return res.end()
+        const stream = createReadStream(absolute)
+        res.once('close', () => { if (!res.writableEnded) stream.destroy() })
+        stream.on('error', () => { if (!res.destroyed) res.destroy() })
+        return stream.pipe(res)
+      }
       const bytes=await readFile(absolute)
       res.writeHead(200,{'Content-Type':type,'Content-Length':bytes.length})
       res.end(head ? undefined : bytes)

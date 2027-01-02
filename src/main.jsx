@@ -19,6 +19,8 @@ import { api, watchSession } from './session'
 import { readingSettings } from './reading.js'
 import { initBackRouter, navigateBack, navigateRoute, normalizeRoute, useBackOverlay } from './back-stack.js'
 import { useMobileGestures } from './gestures.js'
+import { useLivePortraitMap } from './live-portraits.jsx'
+import { useTactileMotion } from './tactile.js'
 import './style.css'
 import './studio.css'
 import './reading.css'
@@ -302,7 +304,10 @@ function App({ initialSnap, initialModels, user }) {
   }, [page, path])
 
   const currentModel = models.find(m => m.purpose === 'text' && m.id === data.provider)
+  const livePortraits = useLivePortraitMap()
+  const livePaused = Boolean(dialog || reauthNeeded || androidUpdate || mobile)
 
+  useTactileMotion(appRef)
   useBackOverlay(mobile, () => setMobile(false))
   useMobileGestures({
     appRef,
@@ -637,6 +642,10 @@ function App({ initialSnap, initialModels, user }) {
   const showLegacyBanner = Boolean(legacyInfo && !legacyDismissed)
 
   return <div ref={appRef} className={`app ${collapsed ? 'collapsed' : ''} ${mobile ? 'menu-open' : ''}`}>
+    <div className="app-atmosphere" aria-hidden="true">
+      <div className="app-aurora"/>
+      <div className="app-grain"/>
+    </div>
     <Sidebar {...common} current={currentWorldId} mobile={mobile}/>
     <main ref={main}>
       {currentWorldId ? (
@@ -677,7 +686,7 @@ function App({ initialSnap, initialModels, user }) {
         deleteWorld={handleDeleteWorld}
         {...{ visiting, go, goBack, modal, data, models, currentModel, drafts, toggle, collapsed }}
         saveReading={reading => savePrefs({ reading })}
-      /> : <Discover key={page} {...common} views={views} queryRef={queryRef} startScenario={startScenario}/>}
+      /> : <Discover key={page} {...common} views={views} queryRef={queryRef} startScenario={startScenario} livePortraits={livePortraits} livePaused={livePaused}/>}
       {!currentWorldId && !visiting && <MobileNav page={page} go={go}/>}
     </main>
 
@@ -697,7 +706,7 @@ function App({ initialSnap, initialModels, user }) {
       <button type="button" onClick={() => setToast('')}>知道了</button>
     </div>}
 
-    {dialog?.kind === 'preview' && <RolePreview c={dialog.c} origin={dialog.origin} {...{ favorite, openChat, close }}
+    {dialog?.kind === 'preview' && <RolePreview c={dialog.c} origin={dialog.origin} liveSrc={livePortraits[dialog.c.id]} {...{ favorite, openChat, close }}
       favorites={data.favorites}
       hasWorlds={data.worldSummaries.length > 0}
       onImportToWorld={c => modal({ kind: 'importRole', c })}
