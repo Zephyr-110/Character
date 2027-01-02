@@ -62,7 +62,25 @@ h3 { font-size:16px; font-weight:600 }
 }
 .app-grain { display:none }
 html.is-static-bg .app-aurora { animation:none; opacity:.45 }
-body.is-hidden :is(.app-aurora,.live-poster,.live-fg,.live-light,.live-dust::before,.brand img,.sidebar nav button.selected:after,.chat-intro img,.composer,.dir-compose textarea,.signal i,.orbit path,.scenery-art,.scenery-browse::after,.world-card::before,.islander::before,.thread::before,.scenario-card::before,.island-cover::before,.search) {
+body.is-hidden .app-aurora,
+body.is-hidden .live-poster,
+body.is-hidden .live-fg,
+body.is-hidden .live-light,
+body.is-hidden .live-dust::before,
+body.is-hidden .brand img,
+body.is-hidden .sidebar nav button.selected:after,
+body.is-hidden .chat-intro img,
+body.is-hidden .composer,
+body.is-hidden .dir-compose textarea,
+body.is-hidden .signal i,
+body.is-hidden .orbit path,
+body.is-hidden .scenery-art,
+body.is-hidden .world-card::before,
+body.is-hidden .islander::before,
+body.is-hidden .thread::before,
+body.is-hidden .scenario-card::before,
+body.is-hidden .island-cover::before,
+body.is-hidden .search {
   animation-play-state:paused !important;
 }
 .echo-ripple {
@@ -148,7 +166,7 @@ main { position:relative; z-index:1; flex:1; min-width:0; height:100%; overflow:
 .filters button[aria-pressed=true] { color:#132f25; background:var(--mint); font-weight:600 }
 .filters small { font-size:12px; font-variant-numeric:tabular-nums; opacity:.84 }
 .grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:20px 17px }
-.card { position:relative; border-radius:17px; overflow:hidden; background:#1f2023; aspect-ratio:.78; isolation:isolate; transition:transform .23s var(--ease-out),box-shadow .23s }
+.card { position:relative; border-radius:17px; overflow:hidden; background:#1f2023; aspect-ratio:.78; isolation:isolate; transition:transform .23s var(--ease-out) }
 .card-main,.card-main:after,.card-main img,.card-main .live-media { width:100%; height:100%; position:absolute; inset:0 }
 .card-main > img,.card-main .live-media { transition:transform .38s var(--ease-out) }
 .card-main .live-media { display:block; overflow:hidden }
@@ -158,7 +176,7 @@ main { position:relative; z-index:1; flex:1; min-width:0; height:100%; overflow:
 .card-info { position:absolute; inset:auto 15px 16px; text-align:left; z-index:1; transition:transform .22s var(--ease-out) }
 .card-info svg { position:absolute; top:5px; right:1px; opacity:0; color:var(--mint); transform:translate(-4px,4px); transition:transform .22s var(--ease-out),opacity .17s }
 .card-info strong,.card-info span { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; text-shadow:0 1px 4px #14141855 }
-.card-info strong { font-size:19px; line-height:1.5; font-weight:650; letter-spacing:.02em }
+.card-info strong { font-size:19px; line-height:1.5; font-weight:650; letter-spacing:.02em; padding-right:20px }
 .card-info span { font-size:13px; color:#dcdee4; margin-top:3px; white-space:normal; line-height:1.45; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical }
 .card .icon-btn { position:absolute; top:11px; right:11px; z-index:2; width:32px; height:32px; border:none }
 .card .edit-card,.card .inspect-card { left:11px }
@@ -189,10 +207,9 @@ main { position:relative; z-index:1; flex:1; min-width:0; height:100%; overflow:
   .bio>button:not(.icon-btn):hover { background:var(--raised) }
   .member-options button:hover { background:#303236 }
   .targets button:hover { border-color:#466e63 }
-  .card:has(.card-main:is(:hover,:focus-visible)):not(:active) { transform:translateY(-3px); box-shadow:0 9px 23px #0004,0 0 0 1px #90f1ce40 }
+  .card:is(:hover,:focus-within):not(:active) { transform:translateY(-3px) }
   .card-main:is(:hover,:focus-visible) > img,.card-main:is(:hover,:focus-visible) .live-media { transform:scale(1.04) }
   .card-main:is(:hover,:focus-visible) .card-info { transform:translateY(-2px) }
-  .card-main:is(:hover,:focus-visible) strong { padding-right:20px }
   .card-main:is(:hover,:focus-visible) .card-info svg { opacity:1; transform:none }
   .heart:hover { color:#ff9ab0 }
   .primary:hover:not(:disabled) { box-shadow:0 4px 16px #73efba21 }

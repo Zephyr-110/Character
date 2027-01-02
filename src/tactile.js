@@ -64,60 +64,52 @@ export function useTactileMotion(appRef) {
       anim.oncancel = cleanup
     }
 
-    // 2. Subtle desktop cursor rim glow on cards & open modals
+    // 2. rAF-throttled desktop cursor rim glow on glass cards & open modals (cached rect, zero layout thrash)
     const GLOW_SEL = '.world-card, .thread, .scenario-card, .islander, .huideng-banner, dialog[open]'
     let lastGlowEl = null
+    let lastGlowRect = null
+    let glowRaf = 0
+    let pendingX = 0, pendingY = 0
     const clearGlow = () => {
+      if (glowRaf) { cancelAnimationFrame(glowRaf); glowRaf = 0 }
       if (lastGlowEl) {
         lastGlowEl.style.setProperty('--glow', '0')
         lastGlowEl = null
+        lastGlowRect = null
       }
+    }
+    const flushGlow = () => {
+      glowRaf = 0
+      if (!lastGlowEl || !lastGlowRect) return
+      lastGlowEl.style.setProperty('--mx', `${(pendingX - lastGlowRect.left).toFixed(1)}px`)
+      lastGlowEl.style.setProperty('--my', `${(pendingY - lastGlowRect.top).toFixed(1)}px`)
+      lastGlowEl.style.setProperty('--glow', '1')
     }
     const onPointerMove = e => {
       if (profile.calm || !fine?.matches || document.hidden) return
       const el = e.target?.closest?.(GLOW_SEL)
       if (lastGlowEl && lastGlowEl !== el) {
         lastGlowEl.style.setProperty('--glow', '0')
+        lastGlowRect = null
       }
       if (!el) {
         lastGlowEl = null
+        lastGlowRect = null
         return
       }
-      lastGlowEl = el
-      const r = el.getBoundingClientRect()
-      el.style.setProperty('--mx', `${(e.clientX - r.left).toFixed(1)}px`)
-      el.style.setProperty('--my', `${(e.clientY - r.top).toFixed(1)}px`)
-      el.style.setProperty('--glow', '1')
-    }
-
-    // 3. Whisper keystroke echo pulse on chat, God-view, and search inputs
-    let lastPulseAt = 0
-    const onInput = e => {
-      if (profile.calm || document.hidden) return
-      const input = e.target
-      if (!input?.matches?.('.composer textarea, .dir-compose textarea, .search input')) return
-      const now = performance.now()
-      if (now - lastPulseAt < 75) return
-      lastPulseAt = now
-      const isGod = input.matches('.dir-compose textarea')
-      const shell = isGod ? input : input.closest('.composer, .search')
-      if (!shell) return
-      const accent = isGod ? 'rgba(167, 139, 250, .28)' : 'rgba(138, 244, 211, .24)'
-      const rest = isGod ? 'rgba(167, 139, 250, .13)' : 'rgba(138, 244, 211, .10)'
-      shell.animate(
-        [
-          { boxShadow: `0 0 0 4px ${accent}, 0 8px 24px rgba(4, 7, 22, .42)` },
-          { boxShadow: `0 0 0 3px ${rest}, 0 8px 22px rgba(4, 7, 22, .32)` },
-        ],
-        { duration: 360, easing: 'ease-out' },
-      )
+      if (lastGlowEl !== el) {
+        lastGlowEl = el
+        lastGlowRect = el.getBoundingClientRect()
+      }
+      pendingX = e.clientX
+      pendingY = e.clientY
+      if (!glowRaf) glowRaf = requestAnimationFrame(flushGlow)
     }
 
     const root = appRef?.current || document
     root.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('pointermove', onPointerMove, { passive: true })
     document.documentElement.addEventListener('pointerleave', clearGlow)
-    root.addEventListener('input', onInput, true)
 
     return () => {
       reduced?.removeEventListener?.('change', syncProfile)
@@ -125,7 +117,6 @@ export function useTactileMotion(appRef) {
       root.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('pointermove', onPointerMove)
       document.documentElement.removeEventListener('pointerleave', clearGlow)
-      root.removeEventListener('input', onInput, true)
       clearGlow()
     }
   }, [appRef])

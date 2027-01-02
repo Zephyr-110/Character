@@ -176,15 +176,15 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
       : null
     observerRef.current = io
 
-    // Direct DOM toggle of data-offscreen (zero React re-renders!) with 240px pre-warm margin
-    // so offscreen cards consume 0% GPU while cards enter the viewport already smoothly breathing.
+    // Direct DOM toggle of data-offscreen (zero React re-renders!) with compact 60px pre-warm margin
+    // so only visible/imminent cards animate (8-10 on desktop, 4-5 on mobile).
     const visIo = typeof IntersectionObserver !== 'undefined'
       ? new IntersectionObserver(entries => {
           for (const entry of entries) {
             if (entry.isIntersecting) entry.target.removeAttribute('data-offscreen')
             else entry.target.setAttribute('data-offscreen', '')
           }
-        }, { root: rootEl, rootMargin: '240px 0px', threshold: 0 })
+        }, { root: rootEl, rootMargin: '60px 0px', threshold: 0 })
       : null
     visObserverRef.current = visIo
 
@@ -291,9 +291,9 @@ export function LivePortraitMedia({
   const [videoReady, setVideoReady] = useState(false)
   const [videoFailed, setVideoFailed] = useState(false)
   const [canvasReady, setCanvasReady] = useState(false)
-  const [bgLoaded, setBgLoaded] = useState(false)
-  const [fgLoaded, setFgLoaded] = useState(false)
-  const [layerSettled, setLayerSettled] = useState(false)
+  const bgReadyRef = useRef(false)
+  const fgReadyRef = useRef(false)
+  const [layersReady, setLayersReady] = useState(false)
   const [layerFailed, setLayerFailed] = useState(false)
   const [envState, setEnvState] = useState(() => ({
     video: currentEnvVideoCap() > 0 && (typeof document === 'undefined' || !document.hidden),
@@ -321,7 +321,7 @@ export function LivePortraitMedia({
   )
 
   const hasLayerAssets = Boolean(layer?.fg && layer?.bg) && !layerFailed && !shouldPlayVideo && activeOverride !== false
-  const layersReady = hasLayerAssets && bgLoaded && fgLoaded
+  const effectiveLayersReady = hasLayerAssets && layersReady
 
   const shouldRunShader = isFeatured && !shouldPlayVideo && !hasLayerAssets && (
     activeOverride !== undefined
@@ -329,31 +329,31 @@ export function LivePortraitMedia({
       : Boolean(pool?.activeHeroIds.has(slotId))
   )
 
-  // Reset layer decode flags when character layer URLs or mount state change, and sync cached images immediately
+  // Reset layer decode flags when character layer URLs or mount state change, and sync cached images immediately (single state update)
   useLayoutEffect(() => {
     setLayerFailed(false)
-    setLayerSettled(false)
     if (!hasLayerAssets) {
-      setBgLoaded(false)
-      setFgLoaded(false)
+      bgReadyRef.current = false
+      fgReadyRef.current = false
+      setLayersReady(false)
       return
     }
     const bgEl = bgRef.current
     const fgEl = fgRef.current
-    setBgLoaded(Boolean(bgEl && bgEl.complete && bgEl.naturalWidth > 0))
-    setFgLoaded(Boolean(fgEl && fgEl.complete && fgEl.naturalWidth > 0))
+    bgReadyRef.current = Boolean(bgEl && bgEl.complete && bgEl.naturalWidth > 0)
+    fgReadyRef.current = Boolean(fgEl && fgEl.complete && fgEl.naturalWidth > 0)
+    setLayersReady(bgReadyRef.current && fgReadyRef.current)
   }, [layer?.bg, layer?.fg, hasLayerAssets])
 
-  // Unmount hidden base poster on grid cards after 2.5D layers finish fading in (~33% less portrait VRAM).
-  // Keep Hero/Preview base poster mounted so carousel transitions never flash a blank frame.
-  useEffect(() => {
-    if (!layersReady || isFeatured) {
-      setLayerSettled(false)
-      return
-    }
-    const timer = setTimeout(() => setLayerSettled(true), 460)
-    return () => clearTimeout(timer)
-  }, [layersReady, isFeatured])
+  const markBgLoaded = useCallback(() => {
+    bgReadyRef.current = true
+    if (fgReadyRef.current) setLayersReady(true)
+  }, [])
+
+  const markFgLoaded = useCallback(() => {
+    fgReadyRef.current = true
+    if (bgReadyRef.current) setLayersReady(true)
+  }, [])
 
   // Pause CSS animations on cards scrolled >240px outside the viewport (zero React re-renders)
   useEffect(() => {
@@ -425,29 +425,48 @@ export function LivePortraitMedia({
     engineRef.current?.update({ img: imgRef.current, config: breathConfig })
   }, [breathConfig, c.image])
 
-  // Smooth desktop cursor 2.5D parallax (for both split-layer 2.5D portraits and Hero WebGL)
+  // rAF-throttled desktop cursor 2.5D parallax ONLY on featured Hero/Preview (cached rect, zero layout thrash).
+  // Grid cards use zero-JS pure-CSS hover 2.5D pop-out so sweeping the mouse across 33 cards does 0 layout/style work.
   useEffect(() => {
-    if (!shouldRunShader && !hasLayerAssets && !src) return
+    if (!shouldRunShader && !(isFeatured && hasLayerAssets) && !src) return
     const wrap = wrapRef.current
     if (!wrap || typeof window === 'undefined') return
     const host = wrap.closest('.card, .hero, .preview-poster') || wrap
-    const onMove = e => {
-      if (e.pointerType !== 'mouse') return
-      const rect = host.getBoundingClientRect()
-      if (!(rect.width > 0 && rect.height > 0)) return
-      const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2
-      const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2
+    let cachedRect = null
+    let raf = 0
+    let lastX = 0, lastY = 0
+    let prevNx = 0, prevNy = 0
+    const flush = () => {
+      raf = 0
+      if (!cachedRect || !(cachedRect.width > 0 && cachedRect.height > 0)) return
+      const nx = ((lastX - cachedRect.left) / cachedRect.width - 0.5) * 2
+      const ny = ((lastY - cachedRect.top) / cachedRect.height - 0.5) * 2
+      if (Math.abs(nx - prevNx) < 0.015 && Math.abs(ny - prevNy) < 0.015) return
+      prevNx = nx
+      prevNy = ny
       if (engineRef.current) engineRef.current.setPointer(nx, ny)
-      if (hasLayerAssets && wrapRef.current) {
+      if (isFeatured && hasLayerAssets && wrapRef.current) {
         wrapRef.current.style.setProperty('--px', nx.toFixed(3))
         wrapRef.current.style.setProperty('--py', ny.toFixed(3))
       }
     }
     const onEnter = e => {
       if (e.pointerType !== 'mouse') return
+      cachedRect = host.getBoundingClientRect()
       if (src && pool && activeOverride === undefined) pool.setHovered(slotId, true)
     }
+    const onMove = e => {
+      if (e.pointerType !== 'mouse') return
+      if (!cachedRect) cachedRect = host.getBoundingClientRect()
+      lastX = e.clientX
+      lastY = e.clientY
+      if (!raf) raf = requestAnimationFrame(flush)
+    }
     const onLeave = () => {
+      cachedRect = null
+      prevNx = 0
+      prevNy = 0
+      if (raf) { cancelAnimationFrame(raf); raf = 0 }
       if (src && pool && activeOverride === undefined) pool.setHovered(slotId, false)
       engineRef.current?.setPointer(0, 0)
       if (wrapRef.current) {
@@ -459,27 +478,29 @@ export function LivePortraitMedia({
     host.addEventListener('pointermove', onMove, { passive: true })
     host.addEventListener('pointerleave', onLeave, { passive: true })
     return () => {
+      if (raf) cancelAnimationFrame(raf)
       host.removeEventListener('pointerenter', onEnter)
       host.removeEventListener('pointermove', onMove)
       host.removeEventListener('pointerleave', onLeave)
     }
-  }, [slotId, pool, activeOverride, shouldRunShader, hasLayerAssets, src])
+  }, [slotId, pool, activeOverride, isFeatured, shouldRunShader, hasLayerAssets, src])
 
-  const isLive = (videoReady && shouldPlayVideo) || (canvasReady && shouldRunShader) || layersReady
+  const isLive = (videoReady && shouldPlayVideo) || (canvasReady && shouldRunShader) || effectiveLayersReady
 
   useEffect(() => {
     onPlayingChange?.(isLive)
     return () => onPlayingChange?.(false)
   }, [isLive, onPlayingChange])
 
-  const hideBasePoster = layerSettled && layersReady && !isFeatured
+  // On 2.5D split grid cards, skip decoding a 3rd redundant base poster image (only keep it for Hero/Preview or fallback).
+  const renderBasePoster = !hasLayerAssets || isFeatured
 
   return <span
     ref={wrapRef}
     style={cssVars}
-    className={`live-media ${isLive ? 'is-live' : ''} ${layersReady ? 'is-layered' : ''} ${shouldRunShader ? 'has-canvas' : ''} ${canvasReady && shouldRunShader ? 'is-canvas-live' : ''} ${className}`.trim()}
+    className={`live-media ${isLive ? 'is-live' : ''} ${effectiveLayersReady ? 'is-layered' : ''} ${shouldRunShader ? 'has-canvas' : ''} ${canvasReady && shouldRunShader ? 'is-canvas-live' : ''} ${className}`.trim()}
   >
-    {!hideBasePoster && <img
+    {renderBasePoster && <img
       ref={imgRef}
       className="live-poster"
       style={{ ...style, objectPosition }}
@@ -500,12 +521,12 @@ export function LivePortraitMedia({
       alt=""
       draggable={false}
       aria-hidden="true"
-      onLoad={() => setBgLoaded(true)}
+      onLoad={markBgLoaded}
       onError={() => setLayerFailed(true)}
     />}
     {((!isFeatured || hasLayerAssets) && !shouldPlayVideo) && <>
       <span className="live-light" aria-hidden="true"/>
-      <span className="live-dust" aria-hidden="true"/>
+      {isFeatured && <span className="live-dust" aria-hidden="true"/>}
     </>}
     {hasLayerAssets && <img
       ref={fgRef}
@@ -517,7 +538,7 @@ export function LivePortraitMedia({
       alt=""
       draggable={false}
       aria-hidden="true"
-      onLoad={() => setFgLoaded(true)}
+      onLoad={markFgLoaded}
       onError={() => setLayerFailed(true)}
     />}
     {shouldRunShader && <canvas

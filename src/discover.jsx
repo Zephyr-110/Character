@@ -44,7 +44,7 @@ export function Portrait({ c, className = '', loading, onReady }) {
   if (c.members) return <span className={`cluster ${className}`}>
     {c.members.length ? c.members.slice(0,3).map(m => <Portrait key={m.id} c={m}/>) : <UsersRound size={20}/>}
   </span>
-  return <img className={className} style={{ objectPosition: c.position }} src={c.image} loading={loading} alt="" draggable={false}
+  return <img className={className} style={{ objectPosition: c.position }} src={c.image} loading={loading} decoding="async" alt="" draggable={false}
     onLoad={onReady && (e => onReady(c.id, e.currentTarget))} />
 }
 
@@ -159,13 +159,32 @@ function Poster({ index, offset, data, openChat, modal, livePortraits, portraitL
 
 function Feature({ openChat, index, setIndex, data, modal, livePortraits, portraitLayers }) {
   const { track, slide, handlers } = useCarousel(index, featured.length, setIndex)
+  const activeHasLayers = Boolean(portraitLayers?.[featured[index]?.id]?.fg)
+  const driftRect = useRef(null)
+  const driftRaf = useRef(0)
+  const driftX = useRef(0)
   function drift(e) {
-    if (e.buttons || e.pointerType !== 'mouse' || matchMedia('(prefers-reduced-motion:reduce)').matches) return
-    const el = e.currentTarget, rect = el.getBoundingClientRect()
-    el.style.setProperty('--drift', ((e.clientX - rect.left) / rect.width - .5) * 12 + 'px')
+    if (activeHasLayers || e.buttons || e.pointerType !== 'mouse' || matchMedia('(prefers-reduced-motion:reduce)').matches) return
+    const el = e.currentTarget
+    if (!driftRect.current) driftRect.current = el.getBoundingClientRect()
+    driftX.current = e.clientX
+    if (!driftRaf.current) {
+      driftRaf.current = requestAnimationFrame(() => {
+        driftRaf.current = 0
+        const rect = driftRect.current
+        if (el.isConnected && rect && rect.width > 0) {
+          el.style.setProperty('--drift', `${(((driftX.current - rect.left) / rect.width - .5) * 10).toFixed(1)}px`)
+        }
+      })
+    }
   }
   return <section className="hero" aria-label="今日精选" tabIndex={0} {...handlers}
-    onPointerLeave={e => e.currentTarget.style.removeProperty('--drift')}
+    onPointerEnter={e => { if (e.pointerType === 'mouse') driftRect.current = e.currentTarget.getBoundingClientRect() }}
+    onPointerLeave={e => {
+      driftRect.current = null
+      if (driftRaf.current) { cancelAnimationFrame(driftRaf.current); driftRaf.current = 0 }
+      e.currentTarget.style.removeProperty('--drift')
+    }}
     onKeyDown={e => {
       if (e.altKey || e.metaKey || e.ctrlKey || !['ArrowLeft','ArrowRight'].includes(e.key)) return
       e.preventDefault(); slide(e.key === 'ArrowLeft' ? -1 : 1)

@@ -335,6 +335,8 @@ const processor = await AutoProcessor.from_pretrained(modelId, {
   },
 })
 
+const FEATURED_IDS = new Set(['mio', 'lu', 'syl', 'tangli', 'seven'])
+
 for (const id of targets) {
   const inputPath = join(portraitsDir, `${id}.webp`)
   if (!existsSync(inputPath)) {
@@ -342,7 +344,12 @@ for (const id of targets) {
     continue
   }
   const t0 = performance.now()
-  const { data: rgba, info } = await sharp(inputPath).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  const maxEdge = FEATURED_IDS.has(id) ? 920 : 600
+  const { data: rgba, info } = await sharp(inputPath)
+    .resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true })
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
   const { width: w, height: h } = info
 
   const rawImg = new RawImage(new Uint8ClampedArray(rgba), w, h, 4).rgb()

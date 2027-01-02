@@ -26,6 +26,11 @@
   animation:scenery-drift 34s ease-in-out infinite alternate;
   will-change:transform;
 }
+/* Keep browse backdrop artwork static behind the scrolling portrait grid to avoid fullscreen GPU overdraw every frame */
+.scenery-layer.scenery-browse.animated .scenery-art {
+  animation:none;
+  will-change:auto;
+}
 .scenery-layer[data-scene="sakura"].animated .scenery-art {
   animation:scenery-sway 28s ease-in-out infinite alternate;
 }

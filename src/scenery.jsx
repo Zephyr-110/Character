@@ -172,25 +172,26 @@ function makeHarbor(w, h, compact) {
       ctx.fill()
     }
 
-    // Shimmering harbor water reflections.
+    // Shimmering harbor water reflections (zero per-ripple gradient allocations).
+    ctx.lineCap = 'round'
     for (const r of ripples) {
       const wave = Math.sin(t * r.speed + r.phase)
-      const a = 0.08 + 0.19 * (0.5 + 0.5 * wave)
+      const a = 0.07 + 0.16 * (0.5 + 0.5 * wave)
       const rx = r.x * cw + Math.sin(t * 0.45 + r.phase) * r.drift
       const ry = r.y * ch
       const half = r.len * (0.8 + 0.25 * wave) * 0.5
-      const grad = ctx.createLinearGradient(rx - half, ry, rx + half, ry)
       const [cr, cg, cb] = r.color
-      grad.addColorStop(0, `rgba(${cr},${cg},${cb},0)`)
-      grad.addColorStop(0.5, `rgba(${cr},${cg},${cb},${a})`)
-      grad.addColorStop(1, `rgba(${cr},${cg},${cb},0)`)
-      ctx.globalAlpha = 1
-      ctx.strokeStyle = grad
+      ctx.globalAlpha = a * 0.55
+      ctx.strokeStyle = `rgb(${cr},${cg},${cb})`
       ctx.lineWidth = r.thick
-      ctx.lineCap = 'round'
       ctx.beginPath()
       ctx.moveTo(rx - half, ry)
       ctx.lineTo(rx + half, ry)
+      ctx.stroke()
+      ctx.globalAlpha = a
+      ctx.beginPath()
+      ctx.moveTo(rx - half * 0.48, ry)
+      ctx.lineTo(rx + half * 0.48, ry)
       ctx.stroke()
     }
     ctx.globalAlpha = 1
@@ -431,8 +432,10 @@ export function SceneryLayer({ scene, active = true, variant = 'chat', compact =
     let height = 0
     let draw = null
     let frame = 0
+    let timer = 0
     let last = 0
     let elapsed = 0
+    let running = false
 
     function resize() {
       const rect = canvas.getBoundingClientRect()
@@ -441,39 +444,48 @@ export function SceneryLayer({ scene, active = true, variant = 'chat', compact =
       if (nextW === width && nextH === height) return
       width = nextW
       height = nextH
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
-      canvas.width = Math.round(width * dpr)
-      canvas.height = Math.round(height * dpr)
+      // Browse backdrop sits behind cards & veil: 0.6x backing scale gives identical soft stars with 6x fewer pixels
+      const dpr = variant === 'browse' ? 0.6 : Math.min(window.devicePixelRatio || 1, 1.25)
+      canvas.width = Math.max(1, Math.round(width * dpr))
+      canvas.height = Math.max(1, Math.round(height * dpr))
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      draw = build(width, height, compact)
+      draw = build(width, height, compact || variant === 'browse')
     }
 
-    let lastDraw = 0
+    const frameInterval = variant === 'browse' ? 50 : 34
+
+    function scheduleNext(spentMs = 0) {
+      if (!running || document.hidden || reduced.matches) return
+      const wait = Math.max(16, frameInterval - spentMs)
+      timer = setTimeout(() => {
+        timer = 0
+        if (running && !document.hidden && !reduced.matches) {
+          frame = requestAnimationFrame(tick)
+        }
+      }, wait)
+    }
 
     function tick(now) {
-      if (document.hidden || reduced.matches) {
-        frame = 0
-        return
-      }
-      // Pace ambient sky/ripple canvas cleanly to ~30fps (visually identical for slow stars/ripples, 50-75% less GPU/CPU)
-      if (!lastDraw || now - lastDraw >= 32) {
-        const dt = last ? Math.min((now - last) / 1000, 0.08) : 0.033
-        last = now
-        lastDraw = now
-        elapsed += dt
-        draw?.(ctx, width, height, dt, elapsed)
-      }
-      frame = requestAnimationFrame(tick)
+      frame = 0
+      if (!running || document.hidden || reduced.matches) return
+      const t0 = performance.now()
+      const dt = last ? Math.min((now - last) / 1000, 0.1) : frameInterval / 1000
+      last = now
+      elapsed += dt
+      draw?.(ctx, width, height, dt, elapsed)
+      scheduleNext(performance.now() - t0)
     }
 
     function start() {
-      if (frame || document.hidden || reduced.matches) return
+      if (running || document.hidden || reduced.matches) return
+      running = true
       last = 0
-      lastDraw = 0
       frame = requestAnimationFrame(tick)
     }
 
     function stop() {
+      running = false
+      if (timer) { clearTimeout(timer); timer = 0 }
       if (frame) { cancelAnimationFrame(frame); frame = 0 }
     }
 
@@ -496,7 +508,7 @@ export function SceneryLayer({ scene, active = true, variant = 'chat', compact =
       document.removeEventListener('visibilitychange', onVisibility)
       reduced.removeEventListener?.('change', onMotionChange)
     }
-  }, [scene, active, compact])
+  }, [scene, active, compact, variant])
 
   if (!scene || !builders[scene]) return null
   return <div className={`scenery-layer scenery-${variant} ${active ? 'animated' : ''}`} data-scene={scene} aria-hidden="true">

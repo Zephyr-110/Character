@@ -63,7 +63,7 @@ button:focus-visible { outline-offset:2px }
 .topbar h2 { letter-spacing:.02em; font-weight:700 }
 .search,.random { background:#11152c96; border-color:#e4ebff2b; color:#c1c7da }
 .search input::placeholder { color:#afb6d0 }
-.search:focus-within { background:#202536; animation:composer-breathe 4.6s ease-in-out infinite }
+.search:focus-within { background:#202536 }
 .search kbd { border-color:#ffffff24 }
 .random { color:#f2edff; background:linear-gradient(105deg,#423862b8,#2d3254ab); border-color:#ddd1ff33 }
 .random svg { color:var(--lavender); transition:transform .33s var(--bounce) }
@@ -79,11 +79,10 @@ button:focus-visible { outline-offset:2px }
 .live-canvas,.live-video,.live-bg,.live-fg { opacity:0; pointer-events:none; transition:opacity .42s ease-out }
 .live-canvas.is-ready,.live-video.is-ready,.live-media.is-layered > .live-bg,.live-media.is-layered > .live-fg { opacity:1 }
 .live-media.is-layered > .live-poster { animation:none }
-/* True 2.5D layered portraits: rock-solid background + midground backlit dust + independent foreground character breathing */
+/* True 2.5D layered portraits: rock-solid background + midground backlit glow + independent foreground character breathing */
 .live-media.is-layered > .live-bg {
   transform:scale(1.045);
-  translate:calc(var(--px,0) * -4.5px) calc(var(--py,0) * -2.8px);
-  transition:opacity .38s ease-out,translate .4s var(--ease-out),scale .42s var(--ease-out);
+  transition:opacity .32s ease-out;
 }
 .live-media.is-layered > .live-light { opacity:.76 }
 .live-media.is-layered > .live-dust {
@@ -94,15 +93,23 @@ button:focus-visible { outline-offset:2px }
 .live-media.is-layered > .live-fg {
   transform-origin:var(--origin-x,50%) 94%;
   animation:fg-25d-breathe var(--breathe-dur,5.0s) ease-in-out var(--breathe-delay,0s) infinite;
-  translate:calc(var(--px,0) * 6.5px) calc(var(--py,0) * 3.8px);
-  transition:opacity .38s ease-out,translate .34s var(--ease-out),scale .42s var(--ease-out);
+  transition:opacity .32s ease-out,translate .28s var(--ease-out);
 }
-.hero-img.is-layered > .live-bg { translate:calc(var(--px,0) * -6px) calc(var(--py,0) * -3.5px) }
-.hero-img.is-layered > .live-fg {
-  translate:calc(var(--px,0) * 10px) calc(var(--py,0) * 5px);
+.hero-img.is-layered > .live-bg,
+.preview-media.is-layered > .live-bg {
+  translate:calc(var(--px,0) * -5px) calc(var(--py,0) * -3px);
+  transition:opacity .36s ease-out,translate .4s var(--ease-out);
 }
-/* Pause offscreen portrait layers automatically (pre-warmed 240px before entering viewport) */
-.live-media[data-offscreen] :is(.live-poster,.live-fg,.live-light,.live-dust::before) {
+.hero-img.is-layered > .live-fg,
+.preview-media.is-layered > .live-fg {
+  translate:calc(var(--px,0) * 9px) calc(var(--py,0) * 4.5px);
+  transition:opacity .36s ease-out,translate .34s var(--ease-out);
+}
+/* Pause offscreen portrait layers automatically (explicit selectors — pseudo-elements cannot live inside :is()) */
+.live-media[data-offscreen] .live-poster,
+.live-media[data-offscreen] .live-fg,
+.live-media[data-offscreen] .live-light,
+.live-media[data-offscreen] .live-dust::before {
   animation-play-state:paused !important;
 }
 @keyframes fg-25d-breathe {
@@ -212,10 +219,7 @@ button:focus-visible { outline-offset:2px }
   transition:
     opacity .52s cubic-bezier(.22,1,.36,1) var(--reveal-delay,0ms),
     translate .56s cubic-bezier(.22,1,.36,1) var(--reveal-delay,0ms),
-    scale .56s cubic-bezier(.22,1,.36,1) var(--reveal-delay,0ms),
-    border-color .22s ease,
-    background-color .22s ease,
-    box-shadow .24s ease;
+    scale .56s cubic-bezier(.22,1,.36,1) var(--reveal-delay,0ms);
 }
 .reveal-ready [data-reveal]:not(.is-revealed) {
   opacity:0;
@@ -228,11 +232,12 @@ button:focus-visible { outline-offset:2px }
 .card-info strong { font-size:19px; font-weight:700; letter-spacing:.04em }
 .card-info span { color:#e1e3ef; margin-top:3px }
 .card-info .card-line { display:none }
+/* Keep card hover transitions purely compositor-driven (avoid animating max-height or box-shadow on hover) */
 @media(hover:hover) and (pointer:fine) and (min-width:781px) {
-  .card-main:before { content:''; position:absolute; inset:0; z-index:1; opacity:0; transition:opacity .28s; background:linear-gradient(transparent 20%,#101328b3 66%,#101328f5) }
+  .card-main:before { content:''; position:absolute; inset:0; z-index:1; border-radius:inherit; opacity:0; transition:opacity .24s ease-out; background:linear-gradient(transparent 20%,#101328b3 66%,#101328f5); box-shadow:inset 0 0 0 1px #90f1ce48 }
   .card-main:is(:hover,:focus-visible):before { opacity:1 }
-  .card-info .card-line { display:-webkit-box; max-height:0; opacity:0; margin:0; color:#baf8e7; line-height:1.55; transition:max-height .28s var(--ease-out),margin .28s var(--ease-out),opacity .24s }
-  .card-main:is(:hover,:focus-visible) .card-line { opacity:1; margin-top:8px; max-height:3.1em }
+  .card-info .card-line { display:-webkit-box; opacity:0; margin-top:4px; color:#baf8e7; line-height:1.45; -webkit-line-clamp:1; transform:translateY(4px); transition:opacity .22s ease-out,transform .22s var(--ease-out) }
+  .card-main:is(:hover,:focus-visible) .card-line { opacity:1; transform:none }
 }
 .card .icon-btn { background:rgba(14,16,30,.64); box-shadow:0 4px 10px #10102218 }
 .card .heart.active { background:#4a193790; color:var(--peach); border-color:#ffacc244 }
@@ -335,8 +340,8 @@ dialog[data-leaving]::backdrop { animation:dim-out .15s ease-out forwards }
 .chat-head .heart.active { color:#ff97ae }
 .chat-intro img { outline:1px solid var(--tint-line); outline-offset:5px; box-shadow:0 0 42px var(--tint-line); margin-bottom:20px; animation:arrival .36s var(--ease-out),intro-breathe 5.8s ease-in-out .4s infinite }
 @keyframes intro-breathe {
-  0%,100% { box-shadow:0 0 36px color-mix(in srgb,var(--mint) 18%,transparent) }
-  50% { box-shadow:0 0 54px color-mix(in srgb,var(--mint) 34%,transparent) }
+  0%,100% { opacity:.93; transform:scale3d(1,1,1) }
+  50% { opacity:1; transform:scale3d(1.032,1.032,1) }
 }
 .chat-intro p { color:#b0b4c9 }
 .chat-main .scene { border-radius:18px; background:linear-gradient(122deg,var(--tint-panel),#1d1e30); color:#dcdfee }
@@ -374,27 +379,24 @@ dialog[data-leaving]::backdrop { animation:dim-out .15s ease-out forwards }
 .chat-main .jump-latest { z-index:2; backdrop-filter:blur(12px); color:var(--mint); background:#242739f5; border-color:var(--tint-line); box-shadow:0 6px 22px #08081950; animation:jump-pop .24s var(--bounce) }
 .chat-main .jump-latest.receiving::after { animation:dot-pulse 1.9s ease-in-out infinite }
 @keyframes dot-pulse {
-  0%,100% { transform:scale(1); box-shadow:0 0 0 2px #171a1c,0 0 0 2px color-mix(in srgb,var(--mint) 45%,transparent) }
-  55% { transform:scale(1.12); box-shadow:0 0 0 2px #171a1c,0 0 0 7px transparent }
+  0%,100% { transform:scale(1); opacity:.72 }
+  55% { transform:scale(1.24); opacity:1 }
 }
 @keyframes jump-pop { from { opacity:0; transform:translateY(10px) scale(.84) } }
 .message-buttons .copied { color:var(--mint) !important; background:var(--tint-wash) !important; animation:check-pop .26s var(--bounce) }
 @keyframes check-pop { 0% { transform:scale(.82) } 55% { transform:scale(1.14) } 100% { transform:none } }
 .composer .inspire { flex:none; height:36px; color:var(--mint); border-radius:15px; background:var(--tint-wash); padding:0 10px; font-size:13px; gap:4px; animation:rise .24s var(--ease-out) }
 .chat-main:not(.novel) .message.pending:not(.from-me) > img {
+  box-shadow:0 0 0 2px color-mix(in srgb,var(--voice,var(--mint)) 36%,transparent),0 0 14px color-mix(in srgb,var(--voice,var(--mint)) 22%,transparent);
   animation:avatar-breathe 2.8s ease-in-out infinite;
 }
 @keyframes avatar-breathe {
-  0%,100% { box-shadow:0 0 0 2px color-mix(in srgb,var(--voice,var(--mint)) 24%,transparent),0 0 10px color-mix(in srgb,var(--voice,var(--mint)) 14%,transparent) }
-  50% { box-shadow:0 0 0 3px color-mix(in srgb,var(--voice,var(--mint)) 52%,transparent),0 0 18px color-mix(in srgb,var(--voice,var(--mint)) 32%,transparent) }
+  0%,100% { opacity:.86; transform:scale3d(1,1,1) }
+  50% { opacity:1; transform:scale3d(1.045,1.045,1) }
 }
 .chat-main:not(.novel) .message.pending:not(.from-me) .bubble {
-  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--mint) 30%,#ffffff14),0 6px 22px #080b2333;
-  animation:rise .24s var(--ease-out),bubble-breathe 3.2s ease-in-out .25s infinite;
-}
-@keyframes bubble-breathe {
-  0%,100% { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--mint) 22%,#ffffff10),0 6px 20px #080b232e }
-  50% { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--mint) 44%,#ffffff1c),0 8px 28px color-mix(in srgb,var(--mint) 14%,#080b2333) }
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--mint) 34%,#ffffff16),0 6px 22px #080b2333;
+  animation:rise .24s var(--ease-out);
 }
 .message:not(:has(~ .message),.pending,.from-stream) .bubble { animation:msg-breathe-in .32s var(--ease-out) }
 @keyframes msg-breathe-in {
@@ -427,11 +429,7 @@ dialog[data-leaving]::backdrop { animation:dim-out .15s ease-out forwards }
 .recipient-alert span { display:block }
 .recipient-alert button { background:#10111b66; border:1px solid var(--tint-line); border-radius:10px; color:var(--mint); margin:5px 8px 2px 0; padding:6px 12px }
 .composer { background:#1f2233; border:1px solid #ffffff20; box-shadow:0 6px 24px #0506182b; border-radius:23px; transition:background-color .24s var(--ease-out),border-color .24s var(--ease-out),box-shadow .28s var(--ease-out) }
-.chat-main .composer:focus-within { background:#23263a; box-shadow:0 0 0 3px var(--tint-wash),0 10px 28px #05061844; animation:composer-breathe 4.4s ease-in-out infinite }
-@keyframes composer-breathe {
-  0%,100% { box-shadow:0 0 0 2.5px color-mix(in srgb,var(--mint) 11%,transparent),0 8px 24px #05061838 }
-  50% { box-shadow:0 0 0 4.5px color-mix(in srgb,var(--mint) 20%,transparent),0 12px 30px #0506184d }
-}
+.chat-main .composer:focus-within { background:#23263a; box-shadow:0 0 0 3px var(--tint-wash),0 10px 28px #05061844 }
 .composer textarea::placeholder { color:#999eb5 }
 .composer .send { border-radius:15px }
 .composer .send:not(:disabled,.stop) { box-shadow:0 3px 16px color-mix(in srgb,var(--mint) 28%,transparent) }
@@ -470,10 +468,8 @@ dialog[data-leaving]::backdrop { animation:dim-out .15s ease-out forwards }
   .recipient-alert button:hover { background:var(--tint-panel) }
   .chat-main:not(.novel) .message:not(.expanded,:hover,:focus-within) .read-actions { opacity:.3 }
   .suggestions button:hover { transform:translateY(-2px) }
-  .card:has(.card-main:hover) .live-media,.card:has(.card-main:hover) > img { transition-duration:.44s }
   .card-main:is(:hover,:focus-visible) .live-media.is-layered { transform:none }
-  .card-main:is(:hover,:focus-visible) .live-media.is-layered > .live-bg { scale:1.015 }
-  .card-main:is(:hover,:focus-visible) .live-media.is-layered > .live-fg { scale:1.05 }
+  .card-main:is(:hover,:focus-visible) .live-media.is-layered > .live-fg { translate:0 -4px }
 }
 @media(max-width:1240px) {
   .filters button { padding-inline:13px }
