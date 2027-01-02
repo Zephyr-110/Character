@@ -86,21 +86,57 @@ button:focus-visible { outline-offset:2px }
 .live-canvas.is-ready,.live-video.is-ready { opacity:1 }
 .poster:not([inert]) .hero-img:not(.is-live,.has-canvas) .live-poster,
 .preview-poster .preview-media:not(.is-live,.has-canvas) .live-poster {
-  animation:hero-portrait-breathe 13s ease-in-out infinite alternate;
-  transform-origin:52% 38%;
+  animation:hero-portrait-breathe 10s ease-in-out infinite alternate;
+  transform-origin:52% 80%;
 }
 @keyframes hero-portrait-breathe {
-  0% { transform:scale(1) translate3d(0,0,0) }
-  100% { transform:scale(1.032) translate3d(0,-3px,0) }
+  0% { transform:scale3d(1.01,1,1) translate3d(0,0,0) }
+  100% { transform:scale3d(1.028,1.038,1) translate3d(0,-2px,0) }
 }
-.card-media:not(.is-live,.has-canvas) .live-poster {
-  animation:card-portrait-breathe var(--breathe-dur,9.6s) ease-in-out var(--breathe-delay,0s) infinite alternate;
-  transform-origin:50% 34%;
+/* Zero-lag GPU-composited living character cards: organic torso-anchored breathing + soft mood rim glow + seamless rising dust */
+.card-media:not(.is-live) > .live-poster {
+  transform-origin:var(--origin-x,50%) 86%;
+  animation:card-chest-breathe var(--breathe-dur,5.2s) ease-in-out var(--breathe-delay,0s) infinite;
 }
-@keyframes card-portrait-breathe {
-  0% { transform:scale(1) translate3d(0,0,0) }
-  100% { transform:scale(1.028) translate3d(0,-1.8px,0) }
+@keyframes card-chest-breathe {
+  0%,100% { transform:scale3d(1.012,1.000,1) translate3d(0,0,0) }
+  38%     { transform:scale3d(1.030,1.046,1) translate3d(0,-1.5px,0) }
+  50%     { transform:scale3d(1.027,1.041,1) translate3d(0,-1.2px,0) }
 }
+.live-light {
+  position:absolute; inset:-12%; pointer-events:none;
+  background:
+    radial-gradient(60% 50% at var(--origin-x,50%) 16%, var(--mood-a,rgba(138,244,211,.20)), transparent 72%),
+    radial-gradient(52% 46% at 84% 72%, var(--mood-b,rgba(198,182,255,.14)), transparent 74%);
+  animation:card-light-breathe var(--light-dur,7.6s) ease-in-out var(--breathe-delay,0s) infinite alternate;
+}
+@keyframes card-light-breathe {
+  0%   { opacity:.22; transform:translate3d(-1.5%,-1%,0) scale(.98) }
+  100% { opacity:.74; transform:translate3d(1.5%,1%,0) scale(1.03) }
+}
+.live-dust {
+  position:absolute; inset:0; overflow:hidden; pointer-events:none; opacity:.48;
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,#000 18%,#000 64%,transparent 92%);
+  mask-image:linear-gradient(to bottom,transparent 0%,#000 18%,#000 64%,transparent 92%);
+}
+.live-dust::before {
+  content:''; position:absolute; left:0; right:0; top:0; height:200%;
+  background-image:
+    radial-gradient(3px 3px at 18% 14%, var(--dust-color,rgba(210,248,236,.72)), transparent 72%),
+    radial-gradient(4.5px 4.5px at 78% 26%, var(--dust-color,rgba(210,248,236,.62)), transparent 72%),
+    radial-gradient(2.5px 2.5px at 34% 42%, rgba(255,248,232,.66), transparent 72%),
+    radial-gradient(5px 5px at 86% 62%, var(--dust-color,rgba(210,248,236,.56)), transparent 72%),
+    radial-gradient(3px 3px at 22% 76%, rgba(255,248,232,.58), transparent 72%),
+    radial-gradient(3.5px 3.5px at 66% 88%, var(--dust-color,rgba(210,248,236,.64)), transparent 72%);
+  background-size:100% 50%;
+  background-repeat:repeat-y;
+  animation:card-dust-drift var(--dust-dur,18s) linear var(--dust-delay,0s) infinite;
+}
+@keyframes card-dust-drift {
+  from { transform:translate3d(0,0,0) }
+  to   { transform:translate3d(0,-50%,0) }
+}
+.card-media.is-live > :is(.live-light,.live-dust) { display:none }
 .poster:after { background:linear-gradient(92deg,var(--tint) 9%,var(--tint) 30%,transparent 68%),linear-gradient(0deg,#09071b8c,transparent 48%) }
 .poster:before {
   content:''; position:absolute; inset:0; border-radius:inherit; pointer-events:none;

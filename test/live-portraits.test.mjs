@@ -15,6 +15,7 @@ import {
   detectLiveVideoCap,
   parseObjectPosition,
   portraitBreathConfig,
+  portraitCssVars,
   portraitMood,
   selectLiveSlots,
 } from '../src/live-portraits-core.js'
@@ -147,9 +148,15 @@ test('portraitBreathConfig and portraitMood generate safe anchors and determinis
   assert.deepEqual(mio, mio2)
   assert.equal(mio.cropX, 0.67)
   assert.equal(mio.cropY, 0.46)
-  assert.ok(mio.period >= 4.2 && mio.period <= 5.5)
+  assert.ok(mio.period >= 4.6 && mio.period <= 6.0)
   assert.ok(mio.phase >= 0 && mio.phase < 1)
   assert.equal(mio.mood.style, 0)
+
+  const css = portraitCssVars({ id: 'mio', position: '67% 46%', tint: '#191f3a', tags: ['日常陪伴'] })
+  assert.equal(css['--origin-x'], '67%')
+  assert.match(css['--breathe-dur'], /^\d+\.\d+s$/)
+  assert.match(css['--mood-a'], /^rgba\(/)
+  assert.match(css['--dust-dur'], /^\d+\.\d+s$/)
 
   // Fantasy character gets starlight style 1
   assert.equal(portraitMood({ tags: ['奇幻冒险'], tint: '#102d2b' }).style, 1)

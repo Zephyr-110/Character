@@ -188,7 +188,7 @@ function Card({ c, openChat, favorites, favorite, edit, inspect, order, liveSrc 
   const line = c.quote || (speechMessageText(c.greeting) || previewMessageText(c.greeting)).split('\n')[0]
   return <article className="card" data-reveal="" style={{ '--order': Math.min(order, 7), ...breatheVars(c.id, order) }}>
     <button className="card-main" onClick={() => openChat(c)} aria-label={`与${c.name}聊天`}>
-      <LivePortraitMedia c={c} liveSrc={liveSrc} slotId={`card-${c.id}`} kind="card" className="card-media" loading="lazy"/>
+      <LivePortraitMedia c={c} liveSrc={liveSrc} slotId={`card-${c.id}`} kind="card" className="card-media" loading={order < 10 ? 'eager' : 'lazy'}/>
       <span className="card-info"><strong>{c.name}</strong><ArrowUpRight size={18}/><span>{c.subtitle}</span>
         {line && <span className="card-line">“{line}”</span>}
       </span>

@@ -4,11 +4,19 @@ import {
   detectLiveCanvasCap,
   detectLiveVideoCap,
   portraitBreathConfig,
+  portraitCssVars,
   selectLiveSlots,
 } from './live-portraits-core.js'
-import { getLivePortraitEngine } from './live-portrait-engine.js'
+import { mountDirectLivePortrait } from './live-portrait-engine.js'
 
-export { selectLiveSlots, breatheVars, detectLiveVideoCap, detectLiveCanvasCap, portraitBreathConfig }
+export {
+  selectLiveSlots,
+  breatheVars,
+  detectLiveVideoCap,
+  detectLiveCanvasCap,
+  portraitBreathConfig,
+  portraitCssVars,
+}
 
 function currentEnvVideoCap() {
   if (typeof window === 'undefined') return 0
@@ -22,14 +30,14 @@ function currentEnvVideoCap() {
   })
 }
 
-function currentEnvCanvasCap() {
-  if (typeof window === 'undefined') return 0
+function currentEnvShaderAllowed() {
+  if (typeof window === 'undefined') return false
   return detectLiveCanvasCap({
     reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
     hardwareConcurrency: navigator.hardwareConcurrency || 8,
     deviceMemory: navigator.deviceMemory || 8,
     viewportWidth: window.innerWidth || 1280,
-  })
+  }) > 0
 }
 
 let cachedLivePromise = null
@@ -61,26 +69,34 @@ function setsEqual(a, b) {
   return a.size === b.size && [...a].every(id => b.has(id))
 }
 
+/**
+ * Lightweight viewport scheduler:
+ * - Caps optional MP4/WebM hardware video decoders at 4 (2 on low-end).
+ * - Tracks Hero visibility (with generous 160px preload margin) so Hero's single
+ *   direct WebGL canvas pauses when scrolled far offscreen or when modals open.
+ * - Character grid cards run natively on the browser GPU compositor thread (zero
+ *   WebGL/JS overhead), so they breathe immediately without waiting on this pool.
+ */
 export function LivePortraitPool({ containerRef, paused = false, children }) {
   const slotsRef = useRef(new Map()) // slotId -> { el, kind, hasVideo, visible, ratio, hovered }
   const observerRef = useRef(null)
   const timerRef = useRef(0)
   const [activeVideoIds, setActiveVideoIds] = useState(() => new Set())
-  const [activeCanvasIds, setActiveCanvasIds] = useState(() => new Set())
+  const [activeHeroIds, setActiveHeroIds] = useState(() => new Set())
   const pausedRef = useRef(paused)
   pausedRef.current = paused
 
   const recompute = useCallback(() => {
     if (pausedRef.current || document.hidden || document.querySelector('dialog[open]')) {
       setActiveVideoIds(prev => (prev.size ? new Set() : prev))
-      setActiveCanvasIds(prev => (prev.size ? new Set() : prev))
+      setActiveHeroIds(prev => (prev.size ? new Set() : prev))
       return
     }
     const videoCap = currentEnvVideoCap()
-    const canvasCap = currentEnvCanvasCap()
-    if (videoCap <= 0 && canvasCap <= 0) {
+    const shaderOk = currentEnvShaderAllowed()
+    if (videoCap <= 0 && !shaderOk) {
       setActiveVideoIds(prev => (prev.size ? new Set() : prev))
-      setActiveCanvasIds(prev => (prev.size ? new Set() : prev))
+      setActiveHeroIds(prev => (prev.size ? new Set() : prev))
       return
     }
     const rootEl = containerRef?.current
@@ -109,12 +125,15 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
       ? selectLiveSlots(allCandidates.filter(c => c.hasVideo), { maxTotal: videoCap, maxHero: 1 })
       : new Set()
 
-    const nextCanvases = canvasCap > 0
-      ? selectLiveSlots(allCandidates.filter(c => !nextVideos.has(c.id)), { maxTotal: canvasCap, maxHero: 1 })
+    const nextHeroes = shaderOk
+      ? selectLiveSlots(
+          allCandidates.filter(c => c.kind === 'hero' && !nextVideos.has(c.id)),
+          { maxTotal: 1, maxHero: 1 },
+        )
       : new Set()
 
     setActiveVideoIds(prev => (setsEqual(prev, nextVideos) ? prev : nextVideos))
-    setActiveCanvasIds(prev => (setsEqual(prev, nextCanvases) ? prev : nextCanvases))
+    setActiveHeroIds(prev => (setsEqual(prev, nextHeroes) ? prev : nextHeroes))
   }, [containerRef])
 
   const scheduleRecompute = useCallback((delay = 0) => {
@@ -131,11 +150,11 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
             const id = entry.target.dataset.liveSlotId
             const slot = id && slotsRef.current.get(id)
             if (!slot) continue
-            slot.visible = entry.isIntersecting && entry.intersectionRatio > 0.08
+            slot.visible = entry.isIntersecting
             slot.ratio = entry.intersectionRatio
           }
-          scheduleRecompute(70)
-        }, { root: rootEl, threshold: [0, 0.1, 0.4, 0.75] })
+          scheduleRecompute(60)
+        }, { root: rootEl, rootMargin: '160px 0px', threshold: [0, 0.1, 0.5] })
       : null
     observerRef.current = io
 
@@ -143,31 +162,28 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
       if (slot.el && io) io.observe(slot.el)
     }
 
-    const onScroll = () => scheduleRecompute(120)
-    const onResize = () => scheduleRecompute(160)
+    const onScroll = () => scheduleRecompute(140)
     const onVis = () => scheduleRecompute(0)
     const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     const onMq = () => scheduleRecompute(0)
 
     rootEl?.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('resize', onResize, { passive: true })
     document.addEventListener('visibilitychange', onVis)
     mq?.addEventListener?.('change', onMq)
-    scheduleRecompute(40)
+    scheduleRecompute(0)
 
     return () => {
       clearTimeout(timerRef.current)
       io?.disconnect()
       observerRef.current = null
       rootEl?.removeEventListener('scroll', onScroll)
-      window.removeEventListener('resize', onResize)
       document.removeEventListener('visibilitychange', onVis)
       mq?.removeEventListener?.('change', onMq)
     }
   }, [containerRef, scheduleRecompute])
 
   useEffect(() => {
-    scheduleRecompute(paused ? 0 : 70)
+    scheduleRecompute(paused ? 0 : 40)
   }, [paused, scheduleRecompute])
 
   const register = useCallback((id, el, kind, hasVideo = false) => {
@@ -176,11 +192,11 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
     const slot = { el, kind, hasVideo, visible: true, ratio: 1, hovered: false }
     slotsRef.current.set(id, slot)
     observerRef.current?.observe(el)
-    scheduleRecompute(50)
+    scheduleRecompute(0)
     return () => {
       observerRef.current?.unobserve(el)
       slotsRef.current.delete(id)
-      scheduleRecompute(50)
+      scheduleRecompute(40)
     }
   }, [scheduleRecompute])
 
@@ -192,21 +208,20 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
   }, [scheduleRecompute])
 
   const ctx = useMemo(
-    () => ({ activeIds: activeVideoIds, activeVideoIds, activeCanvasIds, register, setHovered }),
-    [activeVideoIds, activeCanvasIds, register, setHovered],
+    () => ({ activeIds: activeVideoIds, activeVideoIds, activeHeroIds, register, setHovered }),
+    [activeVideoIds, activeHeroIds, register, setHovered],
   )
   return <LivePoolContext.Provider value={ctx}>{children}</LivePoolContext.Provider>
 }
 
 /**
- * Progressive-enhancement living portrait renderer (Scheme A + optional MP4 slot):
- * 1. Always paints the crisp static .webp underneath (instant paint, zero flicker).
- * 2. If a real .mp4/.webm clip exists AND wins a video slot -> crossfades hardware video.
- * 3. Otherwise (all 33 built-in roles + any user-uploaded custom role!) -> attaches to the
- *    single shared WebGL living-portrait engine for subtle localized chest/shoulder breathing,
- *    face-safe rigid head coupling, character-mood floating dust/starlight, and pointer depth.
- * 4. If WebGL is unavailable or reduced-motion is enabled -> stays cleanly on static .webp
- *    (with gentle CSS fallback when motion is allowed).
+ * Zero-flicker, 60fps living portrait renderer:
+ * - Hero & RolePreview: Direct single-context WebGL shader (localized chest/shoulder
+ *   breathing, face-safe head float, hair breeze, smooth non-blinking bokeh, pointer depth).
+ * - Character Grid Cards (all 33 built-in + custom roles): 100% pure GPU compositor layers
+ *   (organic torso-anchored chest breathing + mood rim-light breath + seamless drifting dust).
+ *   Zero JS/WebGL/canvas readback overhead -> instant start, zero flicker, locked 60fps scroll.
+ * - Optional MP4/WebM clip in portraits/<id>.mp4 seamlessly overrides either track.
  */
 export function LivePortraitMedia({
   c,
@@ -224,14 +239,16 @@ export function LivePortraitMedia({
   const imgRef = useRef(null)
   const canvasRef = useRef(null)
   const videoRef = useRef(null)
+  const engineRef = useRef(null)
   const [videoReady, setVideoReady] = useState(false)
   const [videoFailed, setVideoFailed] = useState(false)
   const [canvasReady, setCanvasReady] = useState(false)
   const [envState, setEnvState] = useState(() => ({
     video: currentEnvVideoCap() > 0 && (typeof document === 'undefined' || !document.hidden),
-    canvas: currentEnvCanvasCap() > 0 && (typeof document === 'undefined' || !document.hidden),
+    shader: currentEnvShaderAllowed() && (typeof document === 'undefined' || !document.hidden),
   }))
 
+  const isFeatured = kind === 'hero' || kind === 'preview'
   const src = (!videoFailed && (liveSrc || c?.motion)) || ''
   const objectPosition = style?.objectPosition || c?.position
 
@@ -240,16 +257,21 @@ export function LivePortraitMedia({
     [c, objectPosition],
   )
 
+  const cssVars = useMemo(
+    () => (isFeatured ? undefined : portraitCssVars(c, { positionStr: objectPosition })),
+    [isFeatured, c, objectPosition],
+  )
+
   const shouldPlayVideo = Boolean(src) && (
     activeOverride !== undefined
       ? Boolean(activeOverride && envState.video)
       : Boolean(pool?.activeVideoIds.has(slotId))
   )
 
-  const shouldRunCanvas = !shouldPlayVideo && (
+  const shouldRunShader = isFeatured && !shouldPlayVideo && (
     activeOverride !== undefined
-      ? Boolean(activeOverride && envState.canvas)
-      : Boolean(pool?.activeCanvasIds.has(slotId))
+      ? Boolean(activeOverride && envState.shader)
+      : Boolean(pool?.activeHeroIds.has(slotId))
   )
 
   // Listen to visibility/reduced-motion when running outside LivePortraitPool (e.g. RolePreview)
@@ -257,7 +279,7 @@ export function LivePortraitMedia({
     if (activeOverride !== true || typeof window === 'undefined') return
     const sync = () => setEnvState({
       video: currentEnvVideoCap() > 0 && !document.hidden,
-      canvas: currentEnvCanvasCap() > 0 && !document.hidden,
+      shader: currentEnvShaderAllowed() && !document.hidden,
     })
     sync()
     const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)')
@@ -269,11 +291,12 @@ export function LivePortraitMedia({
     }
   }, [activeOverride])
 
-  // Register every portrait slot (with or without MP4) in LivePortraitPool
+  // Only register slots that actually need pooling (Hero shader or portraits with MP4 video)
   useEffect(() => {
     if (!pool || !wrapRef.current || activeOverride !== undefined) return
+    if (!isFeatured && !src) return
     return pool.register(slotId, wrapRef.current, kind, Boolean(src))
-  }, [pool, slotId, kind, src, activeOverride])
+  }, [pool, slotId, kind, isFeatured, src, activeOverride])
 
   // Optional MP4 playback lifecycle
   useEffect(() => {
@@ -288,58 +311,55 @@ export function LivePortraitMedia({
     }
   }, [shouldPlayVideo, src])
 
-  // Shared WebGL living-portrait canvas lifecycle
+  // Direct zero-readback WebGL lifecycle (Hero & RolePreview only)
   useEffect(() => {
-    if (!shouldRunCanvas) {
+    if (!shouldRunShader) {
       setCanvasReady(false)
       return
     }
     const canvas = canvasRef.current
     const img = imgRef.current
     if (!canvas || !img) return
-    const engine = getLivePortraitEngine()
-    const detach = engine.attach(slotId, {
+    const ctrl = mountDirectLivePortrait({
       canvas,
       img,
       config: breathConfig,
-      kind,
       onFirstFrame: () => setCanvasReady(true),
     })
+    engineRef.current = ctrl
     return () => {
-      detach()
+      ctrl?.destroy()
+      engineRef.current = null
       setCanvasReady(false)
     }
-  }, [shouldRunCanvas, slotId, kind])
+  }, [shouldRunShader, slotId])
 
-  // Keep config/image updates synced without detaching the active canvas
   useEffect(() => {
-    if (!shouldRunCanvas) return
-    getLivePortraitEngine().updateSlot(slotId, { img: imgRef.current, config: breathConfig })
-  }, [shouldRunCanvas, slotId, breathConfig, c.image])
+    engineRef.current?.update({ img: imgRef.current, config: breathConfig })
+  }, [breathConfig, c.image])
 
-  // Bind desktop hover & subtle pointer parallax on the interactive container (.card / .hero / .preview-poster)
+  // Smooth desktop cursor parallax for Hero/Preview shader & hover video priority
   useEffect(() => {
+    if (!shouldRunShader && !src) return
     const wrap = wrapRef.current
     if (!wrap || typeof window === 'undefined') return
     const host = wrap.closest('.card, .hero, .preview-poster') || wrap
     const onMove = e => {
-      if (e.pointerType !== 'mouse') return
-      if (shouldRunCanvas) {
-        const rect = host.getBoundingClientRect()
-        if (rect.width > 0 && rect.height > 0) {
-          const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2
-          const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2
-          getLivePortraitEngine().setPointer(slotId, nx, ny)
-        }
+      if (e.pointerType !== 'mouse' || !engineRef.current) return
+      const rect = host.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2
+        const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2
+        engineRef.current.setPointer(nx, ny)
       }
     }
     const onEnter = e => {
       if (e.pointerType !== 'mouse') return
-      if (pool && activeOverride === undefined) pool.setHovered(slotId, true)
+      if (src && pool && activeOverride === undefined) pool.setHovered(slotId, true)
     }
     const onLeave = () => {
-      if (pool && activeOverride === undefined) pool.setHovered(slotId, false)
-      if (shouldRunCanvas) getLivePortraitEngine().setPointer(slotId, 0, 0)
+      if (src && pool && activeOverride === undefined) pool.setHovered(slotId, false)
+      engineRef.current?.setPointer(0, 0)
     }
     host.addEventListener('pointerenter', onEnter, { passive: true })
     host.addEventListener('pointermove', onMove, { passive: true })
@@ -349,9 +369,9 @@ export function LivePortraitMedia({
       host.removeEventListener('pointermove', onMove)
       host.removeEventListener('pointerleave', onLeave)
     }
-  }, [slotId, pool, activeOverride, shouldRunCanvas])
+  }, [slotId, pool, activeOverride, shouldRunShader, src])
 
-  const isLive = (videoReady && shouldPlayVideo) || (canvasReady && shouldRunCanvas)
+  const isLive = (videoReady && shouldPlayVideo) || (canvasReady && shouldRunShader)
 
   useEffect(() => {
     onPlayingChange?.(isLive)
@@ -360,7 +380,8 @@ export function LivePortraitMedia({
 
   return <span
     ref={wrapRef}
-    className={`live-media ${isLive ? 'is-live' : ''} ${shouldRunCanvas ? 'has-canvas' : ''} ${canvasReady && shouldRunCanvas ? 'is-canvas-live' : ''} ${className}`.trim()}
+    style={cssVars}
+    className={`live-media ${isLive ? 'is-live' : ''} ${shouldRunShader ? 'has-canvas' : ''} ${canvasReady && shouldRunShader ? 'is-canvas-live' : ''} ${className}`.trim()}
   >
     <img
       ref={imgRef}
@@ -370,11 +391,13 @@ export function LivePortraitMedia({
       loading={loading}
       alt=""
       draggable={false}
-      onLoad={() => {
-        if (shouldRunCanvas) getLivePortraitEngine().kickLoop()
-      }}
+      onLoad={() => engineRef.current?.kick()}
     />
-    {shouldRunCanvas && <canvas
+    {!isFeatured && !shouldPlayVideo && <>
+      <span className="live-light" aria-hidden="true"/>
+      <span className="live-dust" aria-hidden="true"/>
+    </>}
+    {shouldRunShader && <canvas
       ref={canvasRef}
       className={`live-canvas ${canvasReady ? 'is-ready' : ''}`}
       aria-hidden="true"

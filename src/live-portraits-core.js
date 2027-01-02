@@ -173,29 +173,29 @@ export function portraitMood(c = {}) {
 
   if (tags.includes('奇幻冒险')) {
     return {
-      style: 1, // starlight / gentle fantasy glints
+      style: 1, // soft emerald / starlight glow
       accent: tintGlow || [0.64, 0.96, 0.85],
       secondary: [1.0, 0.93, 0.68],
-      shimmer: 0.13,
-      moteAlpha: 0.62,
+      shimmer: 0.11,
+      moteAlpha: 0.44,
     }
   }
   if (tags.includes('悬疑推理')) {
     return {
-      style: 2, // moonlit mist & soft diagonal night specks
+      style: 2, // calm moonlit mist & soft night specks
       accent: tintGlow || [0.68, 0.82, 1.0],
       secondary: [0.86, 0.78, 1.0],
-      shimmer: 0.12,
-      moteAlpha: 0.54,
+      shimmer: 0.10,
+      moteAlpha: 0.38,
     }
   }
   if (tags.includes('游戏搭子')) {
     return {
-      style: 3, // crisp cyan/lavender micro-sparks
+      style: 3, // crisp cyan/lavender soft motes
       accent: tintGlow || [0.54, 0.97, 0.85],
       secondary: [0.78, 0.68, 1.0],
-      shimmer: 0.13,
-      moteAlpha: 0.60,
+      shimmer: 0.11,
+      moteAlpha: 0.42,
     }
   }
   if (tags.includes('心动剧情')) {
@@ -203,16 +203,16 @@ export function portraitMood(c = {}) {
       style: 0, // warm bokeh dust & gentle sunset/radio glow
       accent: tintGlow || [1.0, 0.85, 0.68],
       secondary: [1.0, 0.74, 0.84],
-      shimmer: 0.13,
-      moteAlpha: 0.60,
+      shimmer: 0.11,
+      moteAlpha: 0.44,
     }
   }
   return {
     style: 0, // calm midnight-radio warm dust
     accent: tintGlow || [0.72, 0.96, 0.88],
     secondary: [1.0, 0.89, 0.72],
-    shimmer: 0.11,
-    moteAlpha: 0.55,
+    shimmer: 0.095,
+    moteAlpha: 0.40,
   }
 }
 
@@ -238,9 +238,39 @@ export function portraitBreathConfig(c = {}, { positionStr, index = 0 } = {}) {
     cropY: crop.y,
     anchorX: clamp(rawAnchorX, 0.24, 0.76),
     anchorY: clamp(rawAnchorY, 0.18, 0.50),
-    period: Number((4.2 + u1 * 1.3).toFixed(3)), // 4.2s - 5.5s calm perceptible resting breath
+    period: Number((4.6 + u1 * 1.4).toFixed(3)), // 4.6s - 6.0s smooth resting breath
     phase: Number(u2.toFixed(4)),
     seed: Number((u3 * 100).toFixed(3)),
     mood: portraitMood(c),
+  }
+}
+
+function rgbToCss(rgb, alpha) {
+  const r = Math.round(clamp(rgb[0], 0, 1) * 255)
+  const g = Math.round(clamp(rgb[1], 0, 1) * 255)
+  const b = Math.round(clamp(rgb[2], 0, 1) * 255)
+  return `rgba(${r},${g},${b},${alpha})`
+}
+
+/**
+ * Pure CSS custom properties for zero-lag, compositor-thread living cards.
+ * Sets each card's organic torso origin, staggered breath duration/phase,
+ * and character-matched ambient glow tints without JS/WebGL overhead.
+ */
+export function portraitCssVars(c = {}, { positionStr, index = 0 } = {}) {
+  const cfg = portraitBreathConfig(c, { positionStr, index })
+  const lightDur = (cfg.period * 1.45).toFixed(2)
+  const dustDur = (15.5 + (cfg.seed % 6.5)).toFixed(2)
+  const dustDelay = (-(cfg.phase * Number(dustDur))).toFixed(2)
+  return {
+    '--breathe-dur': `${cfg.period.toFixed(2)}s`,
+    '--breathe-delay': `${(-(cfg.phase * cfg.period)).toFixed(2)}s`,
+    '--light-dur': `${lightDur}s`,
+    '--dust-dur': `${dustDur}s`,
+    '--dust-delay': `${dustDelay}s`,
+    '--origin-x': `${Math.round(cfg.anchorX * 100)}%`,
+    '--mood-a': rgbToCss(cfg.mood.accent, 0.24),
+    '--mood-b': rgbToCss(cfg.mood.secondary, 0.16),
+    '--dust-color': rgbToCss(cfg.mood.accent, 0.72),
   }
 }

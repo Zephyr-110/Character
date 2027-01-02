@@ -63,7 +63,7 @@ h3 { font-size:16px; font-weight:600 }
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.7'/%3E%3C/svg%3E");
 }
 html.is-static-bg .app-aurora { animation:none; opacity:.45 }
-body.is-hidden :is(.app-aurora,.live-poster,.brand img,.sidebar nav button.selected:after,.chat-intro img,.composer,.dir-compose textarea,.signal i,.orbit path,.scenery-art,.scenery-browse::after,.world-card::before,.islander::before,.thread::before,.scenario-card::before,.island-cover::before,.search) {
+body.is-hidden :is(.app-aurora,.live-poster,.live-light,.live-dust::before,.brand img,.sidebar nav button.selected:after,.chat-intro img,.composer,.dir-compose textarea,.signal i,.orbit path,.scenery-art,.scenery-browse::after,.world-card::before,.islander::before,.thread::before,.scenario-card::before,.island-cover::before,.search) {
   animation-play-state:paused !important;
 }
 .echo-ripple {
