@@ -58,8 +58,8 @@
   mix-blend-mode:screen;
   opacity:calc(38% + (100% - var(--shade, 65%)) * 0.92);
 }
-.scenery-canvas.soft { mix-blend-mode:normal }
-.scenery-browse .scenery-canvas { opacity:.8 }
+.scenery-canvas.soft,.scenery-browse .scenery-canvas { mix-blend-mode:normal }
+.scenery-browse .scenery-canvas { opacity:.82 }
 .scenery-preview .scenery-canvas { opacity:calc(44% + (100% - var(--shade, 65%)) * 0.85) }
 .reading-panel .motion-toggle,.reading-panel .thoughts-toggle { margin:0 0 14px; font-size:13px; color:#d2d6e8 }
 .reading-panel .thoughts-toggle { margin:14px 0 }

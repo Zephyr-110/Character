@@ -83,7 +83,9 @@ function setsEqual(a, b) {
  */
 export function LivePortraitPool({ containerRef, paused = false, children }) {
   const slotsRef = useRef(new Map()) // slotId -> { el, kind, hasVideo, visible, ratio, hovered }
+  const watchedRef = useRef(new Set()) // all mounted .live-media elements for zero-React offscreen pause
   const observerRef = useRef(null)
+  const visObserverRef = useRef(null)
   const timerRef = useRef(0)
   const [activeVideoIds, setActiveVideoIds] = useState(() => new Set())
   const [activeHeroIds, setActiveHeroIds] = useState(() => new Set())
@@ -91,6 +93,11 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
   pausedRef.current = paused
 
   const recompute = useCallback(() => {
+    if (!slotsRef.current.size) {
+      setActiveVideoIds(prev => (prev.size ? new Set() : prev))
+      setActiveHeroIds(prev => (prev.size ? new Set() : prev))
+      return
+    }
     if (pausedRef.current || document.hidden || document.querySelector('dialog[open]')) {
       setActiveVideoIds(prev => (prev.size ? new Set() : prev))
       setActiveHeroIds(prev => (prev.size ? new Set() : prev))
@@ -162,8 +169,23 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
       : null
     observerRef.current = io
 
+    // Direct DOM toggle of data-offscreen (zero React re-renders!) with 240px pre-warm margin
+    // so offscreen cards consume 0% GPU while cards enter the viewport already smoothly breathing.
+    const visIo = typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver(entries => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) entry.target.removeAttribute('data-offscreen')
+            else entry.target.setAttribute('data-offscreen', '')
+          }
+        }, { root: rootEl, rootMargin: '240px 0px', threshold: 0 })
+      : null
+    visObserverRef.current = visIo
+
     for (const slot of slotsRef.current.values()) {
       if (slot.el && io) io.observe(slot.el)
+    }
+    for (const el of watchedRef.current) {
+      if (el && visIo) visIo.observe(el)
     }
 
     const onScroll = () => scheduleRecompute(140)
@@ -179,7 +201,9 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
     return () => {
       clearTimeout(timerRef.current)
       io?.disconnect()
+      visIo?.disconnect()
       observerRef.current = null
+      visObserverRef.current = null
       rootEl?.removeEventListener('scroll', onScroll)
       document.removeEventListener('visibilitychange', onVis)
       mq?.removeEventListener?.('change', onMq)
@@ -211,9 +235,19 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
     scheduleRecompute(hovered ? 80 : 120)
   }, [scheduleRecompute])
 
+  const watchVisibility = useCallback(el => {
+    if (!el) return () => {}
+    watchedRef.current.add(el)
+    visObserverRef.current?.observe(el)
+    return () => {
+      visObserverRef.current?.unobserve(el)
+      watchedRef.current.delete(el)
+    }
+  }, [])
+
   const ctx = useMemo(
-    () => ({ activeIds: activeVideoIds, activeVideoIds, activeHeroIds, register, setHovered }),
-    [activeVideoIds, activeHeroIds, register, setHovered],
+    () => ({ activeIds: activeVideoIds, activeVideoIds, activeHeroIds, register, watchVisibility, setHovered }),
+    [activeVideoIds, activeHeroIds, register, watchVisibility, setHovered],
   )
   return <LivePoolContext.Provider value={ctx}>{children}</LivePoolContext.Provider>
 }
@@ -252,6 +286,7 @@ export function LivePortraitMedia({
   const [canvasReady, setCanvasReady] = useState(false)
   const [bgLoaded, setBgLoaded] = useState(false)
   const [fgLoaded, setFgLoaded] = useState(false)
+  const [layerSettled, setLayerSettled] = useState(false)
   const [layerFailed, setLayerFailed] = useState(false)
   const [envState, setEnvState] = useState(() => ({
     video: currentEnvVideoCap() > 0 && (typeof document === 'undefined' || !document.hidden),
@@ -290,11 +325,28 @@ export function LivePortraitMedia({
   // Reset layer decode flags when character layer URLs change, and sync cached images immediately
   useLayoutEffect(() => {
     setLayerFailed(false)
+    setLayerSettled(false)
     const bgEl = bgRef.current
     const fgEl = fgRef.current
     setBgLoaded(Boolean(bgEl && bgEl.complete && bgEl.naturalWidth > 0))
     setFgLoaded(Boolean(fgEl && fgEl.complete && fgEl.naturalWidth > 0))
   }, [layer?.bg, layer?.fg])
+
+  // Unmount hidden base poster after 2.5D layers finish fading in to cut portrait GPU VRAM by ~33%
+  useEffect(() => {
+    if (!layersReady) {
+      setLayerSettled(false)
+      return
+    }
+    const timer = setTimeout(() => setLayerSettled(true), 460)
+    return () => clearTimeout(timer)
+  }, [layersReady])
+
+  // Pause CSS animations on cards scrolled >240px outside the viewport (zero React re-renders)
+  useEffect(() => {
+    if (!pool?.watchVisibility || !wrapRef.current || activeOverride !== undefined) return
+    return pool.watchVisibility(wrapRef.current)
+  }, [pool, activeOverride])
 
   // Listen to visibility/reduced-motion when running outside LivePortraitPool (e.g. RolePreview)
   useEffect(() => {
@@ -412,22 +464,24 @@ export function LivePortraitMedia({
     style={cssVars}
     className={`live-media ${isLive ? 'is-live' : ''} ${layersReady ? 'is-layered' : ''} ${shouldRunShader ? 'has-canvas' : ''} ${canvasReady && shouldRunShader ? 'is-canvas-live' : ''} ${className}`.trim()}
   >
-    <img
+    {!layerSettled && <img
       ref={imgRef}
       className="live-poster"
       style={{ ...style, objectPosition }}
       src={c.image}
       loading={loading}
+      decoding="async"
       alt=""
       draggable={false}
       onLoad={() => engineRef.current?.kick()}
-    />
+    />}
     {hasLayerAssets && <img
       ref={bgRef}
       className="live-bg"
       style={{ ...style, objectPosition }}
       src={layer.bg}
       loading={loading}
+      decoding="async"
       alt=""
       draggable={false}
       aria-hidden="true"
@@ -444,6 +498,7 @@ export function LivePortraitMedia({
       style={{ ...style, objectPosition }}
       src={layer.fg}
       loading={loading}
+      decoding="async"
       alt=""
       draggable={false}
       aria-hidden="true"

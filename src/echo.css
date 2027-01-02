@@ -13,20 +13,20 @@ button:focus-visible { outline-offset:2px }
 .side-person,.side-heading { text-shadow:0 1px 4px #0a0c22 }
 .side-person small { color:#b9bed6 }
 .brand { letter-spacing:-1.5px; font-weight:800 }
-.brand img { filter:drop-shadow(0 4px 12px #78ebd32c); transition:transform .32s var(--bounce); animation:brand-breathe 6.4s ease-in-out infinite }
+.brand img { filter:drop-shadow(0 4px 12px #78ebd330); transition:transform .32s var(--bounce); animation:brand-breathe 6.4s ease-in-out infinite }
 @keyframes brand-breathe {
-  0%,100% { filter:drop-shadow(0 3px 10px #78ebd324) }
-  50% { filter:drop-shadow(0 4px 16px #78ebd34a) }
+  0%,100% { opacity:.9; transform:scale(1) }
+  50% { opacity:1; transform:scale(1.04) }
 }
 .primary { background:linear-gradient(110deg,#a0f9cc,#7de9df); color:#0b2926; box-shadow:inset 0 1px #ffffff60 }
 .create { border-radius:15px; box-shadow:0 7px 23px #51ddb415 }
 .create svg { transition:transform .32s var(--bounce) }
 .sidebar nav button { color:#bdc1d6; border-radius:14px; font-weight:500 }
 .sidebar nav button.selected,.side-person.selected { color:var(--mint); background:linear-gradient(100deg,#8af4d319,#8af4d30a); box-shadow:inset 0 0 0 1px #8af4d316 }
-.sidebar nav button.selected:after { content:''; margin-left:auto; width:6px; height:6px; border-radius:50%; background:currentColor; box-shadow:0 0 12px #8af4d375; animation:nav-dot-breathe 3.8s ease-in-out infinite }
+.sidebar nav button.selected:after { content:''; margin-left:auto; width:6px; height:6px; border-radius:50%; background:currentColor; box-shadow:0 0 11px #8af4d380; animation:nav-dot-breathe 3.8s ease-in-out infinite }
 @keyframes nav-dot-breathe {
-  0%,100% { opacity:.75; transform:scale(.9); box-shadow:0 0 8px #8af4d355 }
-  50% { opacity:1; transform:scale(1.12); box-shadow:0 0 14px #8af4d3aa }
+  0%,100% { opacity:.65; transform:scale(.88) }
+  50% { opacity:1; transform:scale(1.14) }
 }
 .sidebar nav svg,.bottom-nav svg { transition:transform .26s var(--bounce) }
 .side-person { border-radius:14px; height:57px }
@@ -37,16 +37,10 @@ button:focus-visible { outline-offset:2px }
 .browse-shell { position:relative; height:100%; min-height:0; flex:1; isolation:isolate; overflow:hidden; background:transparent }
 .browse-shell>.browse { background:transparent }
 .scenery-browse::after {
-  content:''; position:absolute; inset:-12%; pointer-events:none;
+  content:''; position:absolute; inset:0; pointer-events:none;
   background:
-    radial-gradient(48% 40% at 16% 14%, rgba(132,110,242,.24), transparent 70%),
-    radial-gradient(44% 38% at 84% 22%, rgba(74,224,196,.18), transparent 70%);
-  mix-blend-mode:screen; opacity:.82;
-  animation:browse-veil-breathe 14s ease-in-out infinite alternate;
-}
-@keyframes browse-veil-breathe {
-  0% { transform:translate3d(-2.5%,-1.5%,0) scale(1); opacity:.55 }
-  100% { transform:translate3d(2.5%,2%,0) scale(1.06); opacity:1 }
+    radial-gradient(48% 40% at 16% 14%, rgba(132,110,242,.15), transparent 70%),
+    radial-gradient(44% 38% at 84% 22%, rgba(74,224,196,.11), transparent 70%);
 }
 .chat-main:not([data-scenery],.has-art) { background-color:rgba(13,15,28,.74) }
 .browse:not(.browse-shell>.browse) {
@@ -63,7 +57,7 @@ button:focus-visible { outline-offset:2px }
 .empty>svg { filter:drop-shadow(0 0 14px #8af4d38c) }
 .topbar,.filter-strip,.group-switch { background:none; backdrop-filter:none }
 .scrolled :is(.topbar,.filter-strip,.group-switch)::before {
-  content:''; position:absolute; z-index:-1; inset:0 -10px; background:#101429e6; backdrop-filter:blur(18px); pointer-events:none;
+  content:''; position:absolute; z-index:-1; inset:0 -10px; background:rgba(15,19,40,.94); pointer-events:none;
 }
 .scrolled :is(.filter-strip,.group-switch)::before { border-radius:0 0 15px 15px; box-shadow:0 6px 20px #060a2326 }
 .topbar h2 { letter-spacing:.02em; font-weight:700 }
@@ -101,13 +95,15 @@ button:focus-visible { outline-offset:2px }
   transform-origin:var(--origin-x,50%) 94%;
   animation:fg-25d-breathe var(--breathe-dur,5.0s) ease-in-out var(--breathe-delay,0s) infinite;
   translate:calc(var(--px,0) * 6.5px) calc(var(--py,0) * 3.8px);
-  filter:drop-shadow(0 6px 14px rgba(5,8,22,.36));
   transition:opacity .38s ease-out,translate .34s var(--ease-out),scale .42s var(--ease-out);
 }
 .hero-img.is-layered > .live-bg { translate:calc(var(--px,0) * -6px) calc(var(--py,0) * -3.5px) }
 .hero-img.is-layered > .live-fg {
   translate:calc(var(--px,0) * 10px) calc(var(--py,0) * 5px);
-  filter:drop-shadow(0 10px 24px rgba(5,8,24,.45));
+}
+/* Pause offscreen portrait layers automatically (pre-warmed 240px before entering viewport) */
+.live-media[data-offscreen] :is(.live-poster,.live-fg,.live-light,.live-dust::before) {
+  animation-play-state:paused !important;
 }
 @keyframes fg-25d-breathe {
   0%,100% { transform:scale3d(1.004,1.000,1) translate3d(0,0,0) }
@@ -134,20 +130,14 @@ button:focus-visible { outline-offset:2px }
   50%     { transform:scale3d(1.027,1.041,1) translate3d(0,-1.2px,0) }
 }
 .live-light {
-  position:absolute; inset:-12%; pointer-events:none;
+  position:absolute; inset:0; pointer-events:none; opacity:.62;
   background:
-    radial-gradient(60% 50% at var(--origin-x,50%) 16%, var(--mood-a,rgba(138,244,211,.20)), transparent 72%),
-    radial-gradient(52% 46% at 84% 72%, var(--mood-b,rgba(198,182,255,.14)), transparent 74%);
-  animation:card-light-breathe var(--light-dur,7.6s) ease-in-out var(--breathe-delay,0s) infinite alternate;
+    radial-gradient(64% 54% at var(--origin-x,50%) 16%, var(--mood-a,rgba(138,244,211,.20)), transparent 72%),
+    radial-gradient(54% 48% at 84% 72%, var(--mood-b,rgba(198,182,255,.14)), transparent 74%);
 }
-@keyframes card-light-breathe {
-  0%   { opacity:.22; transform:translate3d(-1.5%,-1%,0) scale(.98) }
-  100% { opacity:.74; transform:translate3d(1.5%,1%,0) scale(1.03) }
-}
+/* Zero-FBO rising bokeh dust: no CSS mask-image RenderSurface (card bottom gradient naturally shields title text) */
 .live-dust {
-  position:absolute; inset:0; overflow:hidden; pointer-events:none; opacity:.48;
-  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,#000 18%,#000 64%,transparent 92%);
-  mask-image:linear-gradient(to bottom,transparent 0%,#000 18%,#000 64%,transparent 92%);
+  position:absolute; inset:0; overflow:hidden; pointer-events:none; opacity:.46;
 }
 .live-dust::before {
   content:''; position:absolute; left:0; right:0; top:0; height:200%;
@@ -178,7 +168,7 @@ button:focus-visible { outline-offset:2px }
 .hero-copy { padding-left:clamp(30px,3.4vw,60px); pointer-events:none }
 .hero-actions { display:flex; gap:10px; align-items:center; margin-top:23px; pointer-events:auto }
 .hero-actions .primary { margin:0; height:44px; padding:0 25px; gap:9px }
-.hero-actions .icon-btn { background:#ffffff10; border:1px solid #ffffff30; color:white; width:43px; height:43px; backdrop-filter:blur(10px) }
+.hero-actions .icon-btn { background:rgba(16,18,36,.64); border:1px solid #ffffff2b; color:white; width:43px; height:43px }
 .hero h1 { font-size:clamp(38px,3.45vw,53px); letter-spacing:.04em; margin:9px 0; text-shadow:0 2px 20px #0002 }
 .hero p { font-size:15px; color:#e0e1ed }
 .hero p strong { color:#fff; font-weight:500; display:block }
@@ -192,8 +182,8 @@ button:focus-visible { outline-offset:2px }
 .signal i:nth-child(4) { height:18px; animation-delay:-.3s }
 .signal i:nth-child(5) { animation-delay:-.88s }
 .slides { gap:8px }
-.slides .icon-btn { width:37px; height:37px; background:#10112780 }
-.faces { margin-right:5px; display:flex; align-items:center; gap:8px; padding:7px 10px; background:#10112470; backdrop-filter:blur(15px); border:1px solid #fff2; border-radius:40px }
+.slides .icon-btn { width:37px; height:37px; background:rgba(16,17,39,.74) }
+.faces { margin-right:5px; display:flex; align-items:center; gap:8px; padding:7px 10px; background:rgba(16,17,36,.76); border:1px solid #fff2; border-radius:40px }
 .faces button { border-radius:50%; width:29px; height:29px; opacity:.72; transition:transform .24s var(--bounce),scale .2s var(--bounce),opacity .18s }
 .faces button img { border-radius:50%; width:100%; height:100% }
 .faces button[aria-pressed=true] { opacity:1; transform:scale(1.06) }
@@ -217,7 +207,7 @@ button:focus-visible { outline-offset:2px }
 .filters button:nth-child(2):not([aria-pressed=true]) svg { color:#ffb0bd }
 .filters small { font-size:11px }
 .grid { gap:19px 16px }
-.card { border-radius:19px; background:#232439; box-shadow:0 10px 28px -12px #06091cc9 }
+.card { contain:layout style paint; border-radius:19px; background:#232439; box-shadow:0 10px 28px -12px #06091cc9 }
 .reveal-ready [data-reveal] {
   transition:
     opacity .52s cubic-bezier(.22,1,.36,1) var(--reveal-delay,0ms),
@@ -244,7 +234,7 @@ button:focus-visible { outline-offset:2px }
   .card-info .card-line { display:-webkit-box; max-height:0; opacity:0; margin:0; color:#baf8e7; line-height:1.55; transition:max-height .28s var(--ease-out),margin .28s var(--ease-out),opacity .24s }
   .card-main:is(:hover,:focus-visible) .card-line { opacity:1; margin-top:8px; max-height:3.1em }
 }
-.card .icon-btn { backdrop-filter:blur(13px); background:#10111d54; box-shadow:0 4px 10px #1010220e }
+.card .icon-btn { background:rgba(14,16,30,.64); box-shadow:0 4px 10px #10102218 }
 .card .heart.active { background:#4a193790; color:var(--peach); border-color:#ffacc244 }
 .heart.active:after { content:''; position:absolute; width:22px; height:22px; border-radius:50%; border:1px solid currentColor; pointer-events:none; animation:love .47s var(--ease-out) forwards }
 .heart { position:relative }
@@ -253,23 +243,19 @@ button:focus-visible { outline-offset:2px }
 .empty { animation:rise .36s cubic-bezier(.22,1,.36,1) }
 .scenario-card {
   position:relative; overflow:hidden;
-  background:linear-gradient(155deg,rgba(35,41,70,.64),rgba(19,24,46,.54));
-  -webkit-backdrop-filter:blur(12px) saturate(135%);
-  backdrop-filter:blur(12px) saturate(135%);
+  background:linear-gradient(155deg,rgba(31,37,65,.84),rgba(18,22,42,.80));
   border-color:rgba(216,226,255,.16);
   box-shadow:0 12px 30px -15px rgba(5,8,24,.72),inset 0 1px 0 rgba(255,255,255,.12);
 }
 .scenario-card.free-group {
-  background:linear-gradient(155deg,rgba(24,44,46,.52),rgba(16,24,38,.48));
+  background:linear-gradient(155deg,rgba(22,42,45,.78),rgba(15,23,36,.76));
   border-color:rgba(138,244,211,.32);
 }
 .scenario-title small,.group-count { background:#b490ff22; color:#d7c6ff }
 .scenario-footer b { color:var(--mint) }
 .thread {
   position:relative; overflow:hidden;
-  background:linear-gradient(135deg,rgba(31,36,62,.62),rgba(18,22,42,.52));
-  -webkit-backdrop-filter:blur(12px) saturate(135%);
-  backdrop-filter:blur(12px) saturate(135%);
+  background:linear-gradient(135deg,rgba(28,34,60,.82),rgba(17,21,40,.78));
   border:1px solid rgba(214,226,255,.15);
   border-radius:18px;
   gap:4px;
@@ -527,8 +513,7 @@ dialog[data-leaving]::backdrop { animation:dim-out .15s ease-out forwards }
   }
   /* Keep card glass lightweight on mobile without stacking nested blur layers. */
   .card .icon-btn,.hero-actions .icon-btn,.slides .icon-btn { backdrop-filter:none; background:#10112580 }
-  .live-media.is-layered > .live-fg { filter:none }
-  .thread,.scenario-card { -webkit-backdrop-filter:blur(10px) saturate(125%); backdrop-filter:blur(10px) saturate(125%) }
+  .thread,.scenario-card { backdrop-filter:none }
   .scrolled :is(.topbar,.filter-strip,.group-switch)::before { backdrop-filter:none; background:#101429f7 }
   dialog::backdrop,.backdrop { backdrop-filter:none }
   .thread>button:first-child { position:relative; padding:13px 8px 13px 13px; gap:11px }

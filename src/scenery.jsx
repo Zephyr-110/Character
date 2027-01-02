@@ -448,21 +448,28 @@ export function SceneryLayer({ scene, active = true, variant = 'chat', compact =
       draw = build(width, height, compact)
     }
 
+    let lastDraw = 0
+
     function tick(now) {
       if (document.hidden || reduced.matches) {
         frame = 0
         return
       }
-      const dt = last ? Math.min((now - last) / 1000, 0.05) : 0.016
-      last = now
-      elapsed += dt
-      draw?.(ctx, width, height, dt, elapsed)
+      // Pace ambient sky/ripple canvas cleanly to ~30fps (visually identical for slow stars/ripples, 50-75% less GPU/CPU)
+      if (!lastDraw || now - lastDraw >= 32) {
+        const dt = last ? Math.min((now - last) / 1000, 0.08) : 0.033
+        last = now
+        lastDraw = now
+        elapsed += dt
+        draw?.(ctx, width, height, dt, elapsed)
+      }
       frame = requestAnimationFrame(tick)
     }
 
     function start() {
       if (frame || document.hidden || reduced.matches) return
       last = 0
+      lastDraw = 0
       frame = requestAnimationFrame(tick)
     }
 

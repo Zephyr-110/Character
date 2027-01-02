@@ -43,25 +43,24 @@ h3 { font-size:16px; font-weight:600 }
 .text-btn { padding:7px; font-size:14px; color:#a6a9b2; border-radius:9px }
 .app { position:relative; isolation:isolate; display:flex; height:100vh; height:100dvh; overflow:hidden; background:#090b18 }
 .app-atmosphere { position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden }
+/* Soft radial gradients are already natively blurred — avoid expensive fullscreen filter:blur(44px) */
 .app-aurora {
-  position:absolute; inset:-18%;
+  position:absolute; inset:-14%;
   background:
-    radial-gradient(42% 36% at 22% 20%, rgba(98,80,204,.34), transparent 70%),
-    radial-gradient(40% 38% at 80% 78%, rgba(28,168,156,.26), transparent 70%),
-    radial-gradient(36% 32% at 76% 16%, rgba(56,98,186,.24), transparent 72%);
-  filter:blur(44px); opacity:.94;
-  animation:app-aurora-drift 18s ease-in-out infinite alternate;
-  will-change:transform;
+    radial-gradient(46% 40% at 22% 20%, rgba(98,80,204,.28), transparent 72%),
+    radial-gradient(44% 42% at 80% 78%, rgba(28,168,156,.22), transparent 72%),
+    radial-gradient(40% 36% at 76% 16%, rgba(56,98,186,.20), transparent 74%);
+  opacity:.9;
+  animation:app-aurora-drift 20s ease-in-out infinite alternate;
 }
+/* Do not waste GPU animating the global aurora behind views that already paint opaque scenery */
+.app:has(.browse-shell, [data-scenery]) .app-atmosphere { display:none }
 @keyframes app-aurora-drift {
   0% { transform:translate3d(-3%,-1.8%,0) scale(1) }
-  50% { transform:translate3d(3%,2%,0) scale(1.07) }
+  50% { transform:translate3d(3%,2%,0) scale(1.06) }
   100% { transform:translate3d(-1.5%,2.8%,0) scale(1.02) }
 }
-.app-grain {
-  position:absolute; inset:0; opacity:.032; mix-blend-mode:overlay;
-  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.7'/%3E%3C/svg%3E");
-}
+.app-grain { display:none }
 html.is-static-bg .app-aurora { animation:none; opacity:.45 }
 body.is-hidden :is(.app-aurora,.live-poster,.live-fg,.live-light,.live-dust::before,.brand img,.sidebar nav button.selected:after,.chat-intro img,.composer,.dir-compose textarea,.signal i,.orbit path,.scenery-art,.scenery-browse::after,.world-card::before,.islander::before,.thread::before,.scenario-card::before,.island-cover::before,.search) {
   animation-play-state:paused !important;
@@ -130,7 +129,7 @@ main { position:relative; z-index:1; flex:1; min-width:0; height:100%; overflow:
 .hero .primary { margin-top:23px; height:42px; padding:0 24px; border-radius:24px; font-size:15px }
 .slides { display:flex; align-items:center; gap:9px }
 .slides { position:absolute; bottom:21px; right:24px }
-.slides .icon-btn,.card .icon-btn { color:white; background:#10111968; backdrop-filter:blur(10px); border:1px solid #ffffff30 }
+.slides .icon-btn,.card .icon-btn { color:white; background:rgba(14,16,30,.68); border:1px solid #ffffff26 }
 @keyframes reveal { from {opacity:.3} to {opacity:1} }
 @keyframes rise { from {opacity:0; transform:translateY(8px)} }
 @keyframes panel-in { from {opacity:0; transform:translateY(14px) scale(.97)} }
