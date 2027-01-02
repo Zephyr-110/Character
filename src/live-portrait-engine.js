@@ -63,116 +63,132 @@ void main() {
 
   // Primary chest breath + gently lagged head coupling (~200ms natural delay)
   float bChest = breathWave(cycle) - 0.5;
-  float bHead = breathWave(cycle - 0.035) - 0.5;
+  float bHead = breathWave(cycle - 0.04) - 0.5;
   float sway = sin(cycle * TAU * 0.5 + uSeed * 0.17);
-  float breeze = sin(uTime * 0.72 + uSeed * 0.31);
+  float breeze = sin(uTime * 1.05 + uSeed * 0.31);
 
-  // Hero banners are wider and slightly closer; keep hero amplitude ultra-refined
-  float ampScale = uKind > 0.5 ? 0.88 : 1.0;
+  // Hero banners are wider and closer; keep amplitude balanced across Hero & cards
+  float ampScale = uKind > 0.5 ? 0.92 : 1.0;
 
   // Edge safety lock so outer frame boundaries stay calm and crisp
   // Note: GLSL ES 1.00 requires edge0 < edge1 in smoothstep for Adreno/Mali GPUs.
-  float edgeX = smoothstep(0.0, 0.11, vUv.x) * (1.0 - smoothstep(0.89, 1.0, vUv.x));
-  float edgeTop = smoothstep(0.0, 0.09, vUv.y);
+  float edgeX = smoothstep(0.0, 0.10, vUv.x) * (1.0 - smoothstep(0.90, 1.0, vUv.x));
+  float edgeTop = smoothstep(0.0, 0.08, vUv.y);
   float edgeSafe = edgeX * edgeTop;
 
   // 1. Localized chest/shoulder breathing zone (strictly below eyes/face)
-  vec2 chestCenter = vec2(uAnchor.x, min(0.90, uAnchor.y + 0.33));
-  vec2 dChest = (vUv - chestCenter) / vec2(0.42, 0.29);
-  float faceGuard = smoothstep(uAnchor.y + 0.03, uAnchor.y + 0.19, vUv.y);
+  vec2 chestCenter = vec2(uAnchor.x, min(0.90, uAnchor.y + 0.31));
+  vec2 dChest = (vUv - chestCenter) / vec2(0.46, 0.32);
+  float faceGuard = smoothstep(uAnchor.y + 0.02, uAnchor.y + 0.18, vUv.y);
   float wChest = exp(-dot(dChest, dChest)) * faceGuard * edgeSafe;
 
-  // 2. Coherent rigid head/upper-body micro-float (moves eyes/face uniformly, never stretches features)
-  vec2 dHead = (vUv - uAnchor) / vec2(0.44, 0.34);
-  float wHead = exp(-dot(dHead, dHead)) * (1.0 - smoothstep(uAnchor.y + 0.18, uAnchor.y + 0.44, vUv.y)) * edgeSafe;
+  // 2. Coherent rigid head/upper-body float (moves eyes/face together, never stretches features)
+  vec2 dHead = (vUv - uAnchor) / vec2(0.48, 0.38);
+  float wHead = exp(-dot(dHead, dHead)) * (1.0 - smoothstep(uAnchor.y + 0.20, uAnchor.y + 0.46, vUv.y)) * edgeSafe;
 
-  // 3. Barely-there mid-side cloth/hair air drift (amplitude < 1px so straight lines never visibly wobble)
-  vec2 dSide = (vUv - vec2(uAnchor.x, uAnchor.y + 0.14)) / vec2(0.46, 0.38);
-  float wAir = exp(-dot(dSide, dSide)) * smoothstep(0.08, 0.26, abs(vUv.x - uAnchor.x)) * edgeSafe;
+  // 3. Soft mid-side hair & garment air drift (away from center face)
+  vec2 dSide = (vUv - vec2(uAnchor.x, uAnchor.y + 0.15)) / vec2(0.50, 0.42);
+  float wAir = exp(-dot(dSide, dSide)) * smoothstep(0.10, 0.28, abs(vUv.x - uAnchor.x)) * edgeSafe;
 
   vec2 disp = vec2(0.0);
-  // Inhale -> lift shoulders/chest up (sample slightly lower y) + subtle ribcage expansion
-  disp.y += bChest * 0.0115 * wChest * ampScale;
-  disp.x -= (vUv.x - chestCenter.x) * bChest * 0.014 * wChest * ampScale;
+  // Inhale -> visibly lift shoulders/chest up + gentle ribcage broadening (~3.5-5px)
+  disp.y += bChest * 0.028 * wChest * ampScale;
+  disp.x -= (vUv.x - chestCenter.x) * bChest * 0.032 * wChest * ampScale;
 
-  // Coupled head ride + calm micro-poise sway
-  disp.y += bHead * 0.0042 * wHead * ampScale;
-  disp.x += sway * 0.0020 * wHead * ampScale;
+  // Coupled head ride + calm living poise sway (~1.5-2.5px)
+  disp.y += bHead * 0.0105 * wHead * ampScale;
+  disp.x += sway * 0.0052 * wHead * ampScale;
 
-  // Subtle air whisper along hair/shoulders
-  disp.x += breeze * 0.0014 * sin(vUv.y * 5.0 + uSeed) * wAir * ampScale;
+  // Flowing air whisper along hair/shoulders
+  disp.x += breeze * 0.0048 * sin(vUv.y * 5.2 + uTime * 0.85 + uSeed) * wAir * ampScale;
+  disp.y += breeze * 0.0020 * cos(vUv.x * 4.5 + uSeed) * wAir * ampScale;
 
-  // Subtle interactive desktop pointer parallax (foreground shifts slightly more than edges)
+  // Interactive desktop pointer parallax (foreground shifts cleanly with 2.5D depth)
   float subjectPresence = clamp(wHead * 0.85 + wChest * 0.95, 0.0, 1.0);
-  disp += uPointer * (0.0042 * subjectPresence + 0.0014 * edgeSafe);
+  disp += uPointer * (0.014 * subjectPresence + 0.003 * edgeSafe);
 
-  // Tiny 1.2% bleed scale guarantees displaced UVs never clamp/streak while staying pixel-matched during fade-in
-  vec2 zoomedUv = (vUv - 0.5) / 1.012 + 0.5;
+  // Subtle rhythmic breath depth zoom ensures even tight close-up portraits clearly breathe
+  float breathZoom = 1.024 + bHead * 0.016 * ampScale;
+  vec2 zoomedUv = (vUv - 0.5) / breathZoom + 0.5;
   vec2 sampleBoxUv = clamp(zoomedUv + disp, vec2(0.001), vec2(0.999));
   vec2 imgUv = uCover.xy + sampleBoxUv * uCover.zw;
 
   vec4 base = texture2D(uTex, imgUv);
   vec3 col = base.rgb;
 
-  // 4. Restrained environmental key-light breath (screen-blended, preserves deep blacks)
-  float lightCycle = 0.5 + 0.5 * sin(uTime * 0.42 + uSeed * 0.73);
+  // 4. Breathing environmental key-light & gentle diagonal sheen (screen-blended, keeps rich blacks)
+  float lightCycle = 0.5 + 0.5 * sin(uTime * 0.68 + uSeed * 0.73);
   vec2 lightPos = vec2(
-    uAnchor.x + (uKind > 0.5 ? 0.14 : -0.18) + sin(uTime * 0.23 + uSeed) * 0.08 + uPointer.x * 0.12,
-    0.16 + cos(uTime * 0.19 + uSeed) * 0.06 + uPointer.y * 0.08
+    uAnchor.x + (uKind > 0.5 ? 0.16 : -0.18) + sin(uTime * 0.36 + uSeed) * 0.12 + uPointer.x * 0.14,
+    0.18 + cos(uTime * 0.30 + uSeed) * 0.09 + uPointer.y * 0.10
   );
   vec2 dLight = (vUv - lightPos) * vec2(aspect, 1.0);
-  float lightGlow = exp(-dot(dLight, dLight) * 1.45) * (0.55 + 0.45 * lightCycle);
-  vec3 ambientTint = mix(uAccent, uSecondary, 0.35 + 0.35 * sin(uTime * 0.27 + uSeed));
-  col = 1.0 - (1.0 - col) * (1.0 - ambientTint * (lightGlow * uShimmer));
+  float lightGlow = exp(-dot(dLight, dLight) * 1.35) * (0.42 + 0.58 * lightCycle);
 
-  // Soft desktop cursor rim sheen
+  // Soft slow diagonal ambient beam sweeping across the atmosphere
+  float sweepPhase = sin(uTime * 0.42 + uSeed * 1.1) * 0.55;
+  float beamDist = (vUv.x * 0.82 + vUv.y * 0.57) - (0.72 + sweepPhase * 0.48);
+  float lightBeam = exp(-beamDist * beamDist * 14.0) * (0.45 + 0.55 * (0.5 + bChest));
+
+  vec3 ambientTint = mix(uAccent, uSecondary, 0.35 + 0.35 * sin(uTime * 0.38 + uSeed));
+  float totalLight = lightGlow * uShimmer + lightBeam * (uShimmer * 0.48);
+  col = 1.0 - (1.0 - col) * (1.0 - ambientTint * min(totalLight, 0.24));
+
+  // Desktop cursor rim sheen
   float ptrMag = length(uPointer);
   if (ptrMag > 0.01) {
     vec2 ptrUv = 0.5 + uPointer * 0.42;
     vec2 dPtr = (vUv - ptrUv) * vec2(aspect, 1.0);
-    float ptrGlow = exp(-dot(dPtr, dPtr) * 4.2) * min(ptrMag, 1.0) * 0.055;
+    float ptrGlow = exp(-dot(dPtr, dPtr) * 3.6) * min(ptrMag, 1.0) * 0.14;
     col = 1.0 - (1.0 - col) * (1.0 - uAccent * ptrGlow);
   }
 
-  // 5. Soft character-mood floating dust / starlight / mist motes (attenuated over face!)
+  // 5. Layered character-mood floating dust / bokeh / starlight motes (attenuated over eyes!)
   vec2 faceDelta = (vUv - uAnchor) * vec2(aspect, 1.0);
-  float faceClear = smoothstep(0.11, 0.30, length(faceDelta));
-  float bottomFade = 1.0 - smoothstep(0.76, 1.0, vUv.y); // stay crisp above card title text
+  float faceClear = smoothstep(0.11, 0.28, length(faceDelta));
+  float bottomFade = 1.0 - smoothstep(0.78, 1.0, vUv.y); // stay crisp above card title text
 
   vec3 moteLight = vec3(0.0);
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 10; i++) {
     float fi = float(i);
     float h1 = hash21(vec2(fi + 1.7, uSeed + 3.1));
     float h2 = hash21(vec2(fi + 7.3, uSeed + 9.4));
     float h3 = hash21(vec2(fi + 13.1, uSeed + 5.7));
 
-    float speed = 0.014 + h3 * 0.018;
-    float dirX = uStyle > 1.5 && uStyle < 2.5 ? -0.010 : 0.004; // mist drifts gently diagonal
-    float px = fract(h1 + uTime * dirX + sin(uTime * (0.28 + h2 * 0.25) + fi * 2.1 + uSeed) * 0.032);
+    float speed = 0.030 + h3 * 0.042;
+    float dirX = uStyle > 1.5 && uStyle < 2.5 ? -0.022 : 0.008;
+    float px = fract(h1 + uTime * dirX + sin(uTime * (0.45 + h2 * 0.35) + fi * 2.1 + uSeed) * 0.045);
     float py = fract(h2 - uTime * speed);
 
     vec2 mp = (vUv - vec2(px, py)) * vec2(aspect, 1.0);
     float dist = length(mp);
 
-    float twinkle = 0.42 + 0.58 * sin(uTime * (0.85 + h1 * 1.1) + fi * 1.9 + uSeed);
-    float radius = mix(0.016, 0.044, h3);
-    float softDot = 1.0 - smoothstep(0.0, radius, dist);
-    softDot *= softDot;
+    float twinkle = 0.35 + 0.65 * (0.5 + 0.5 * sin(uTime * (1.45 + h1 * 1.4) + fi * 1.9 + uSeed));
+    float radius = mix(0.022, 0.062, h3);
+    float halo = 1.0 - smoothstep(0.0, radius, dist);
+    halo = halo * halo;
+    float core = exp(-dist / max(radius * 0.24, 0.004)) * 0.85;
+    float mote = halo * 0.72 + core;
 
-    // Fantasy starlight adds a tiny crisp glint core
-    if (uStyle > 0.5 && uStyle < 1.5 && h3 > 0.45) {
-      float starCross = exp(-abs(mp.x) * 95.0) * exp(-abs(mp.y) * 26.0)
-                      + exp(-abs(mp.y) * 95.0) * exp(-abs(mp.x) * 26.0);
-      softDot += starCross * 0.28 * (1.0 - smoothstep(0.0, 0.06, dist));
+    // Fantasy starlight adds delicate 4-point sparkle glints
+    if (uStyle > 0.5 && uStyle < 1.5 && h3 > 0.38) {
+      float starCross = exp(-abs(mp.x) * 80.0) * exp(-abs(mp.y) * 20.0)
+                      + exp(-abs(mp.y) * 80.0) * exp(-abs(mp.x) * 20.0);
+      mote += starCross * 0.55 * (1.0 - smoothstep(0.0, 0.09, dist));
+    }
+
+    // Mystery / midnight adds soft drifting vertical rain-light streak
+    if (uStyle > 1.5 && uStyle < 2.5 && h3 < 0.45) {
+      float streak = exp(-abs(mp.x + mp.y * 0.25) * 110.0) * exp(-abs(mp.y) * 18.0);
+      mote += streak * 0.40 * (1.0 - smoothstep(0.0, 0.09, dist));
     }
 
     vec3 mCol = mix(uAccent, uSecondary, fract(h1 + h2));
-    // Gentle parallax offset feel on bright foreground motes
-    moteLight += mCol * softDot * twinkle * (0.45 + 0.55 * h2);
+    moteLight += mCol * mote * twinkle * (0.55 + 0.45 * h2);
   }
 
-  float moteStrength = uMoteAlpha * faceClear * (0.45 + 0.55 * bottomFade);
-  col = 1.0 - (1.0 - col) * (1.0 - min(moteLight * moteStrength, vec3(0.45)));
+  float moteStrength = uMoteAlpha * (0.28 + 0.72 * faceClear) * (0.48 + 0.52 * bottomFade);
+  col = 1.0 - (1.0 - col) * (1.0 - min(moteLight * moteStrength, vec3(0.68)));
 
   gl_FragColor = vec4(col * base.a, base.a);
 }

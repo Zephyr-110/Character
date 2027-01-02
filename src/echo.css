@@ -39,14 +39,14 @@ button:focus-visible { outline-offset:2px }
 .scenery-browse::after {
   content:''; position:absolute; inset:-12%; pointer-events:none;
   background:
-    radial-gradient(46% 38% at 16% 14%, rgba(128,108,236,.15), transparent 72%),
-    radial-gradient(42% 36% at 84% 22%, rgba(74,212,188,.11), transparent 72%);
-  mix-blend-mode:screen; opacity:.72;
-  animation:browse-veil-breathe 20s ease-in-out infinite alternate;
+    radial-gradient(48% 40% at 16% 14%, rgba(132,110,242,.24), transparent 70%),
+    radial-gradient(44% 38% at 84% 22%, rgba(74,224,196,.18), transparent 70%);
+  mix-blend-mode:screen; opacity:.82;
+  animation:browse-veil-breathe 14s ease-in-out infinite alternate;
 }
 @keyframes browse-veil-breathe {
-  0% { transform:translate3d(-1.5%,-1%,0) scale(1); opacity:.58 }
-  100% { transform:translate3d(1.8%,1.4%,0) scale(1.045); opacity:.86 }
+  0% { transform:translate3d(-2.5%,-1.5%,0) scale(1); opacity:.55 }
+  100% { transform:translate3d(2.5%,2%,0) scale(1.06); opacity:1 }
 }
 .chat-main:not([data-scenery],.has-art) { background-color:rgba(13,15,28,.74) }
 .browse:not(.browse-shell>.browse) {
@@ -209,21 +209,21 @@ button:focus-visible { outline-offset:2px }
   gap:4px;
   box-shadow:0 10px 26px -14px rgba(4,7,22,.68),inset 0 1px 0 rgba(255,255,255,.11);
 }
-/* Restrained staggered ambient breath + subtle desktop cursor rim glow on glass cards */
+/* Perceptible yet restrained staggered ambient breath + desktop cursor rim glow on glass cards */
 :is(.thread,.scenario-card,.world-card,.islander)::before {
   content:''; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
-  background:radial-gradient(80% 70% at 14% 0%, rgba(138,244,211,.07), rgba(167,139,250,.04) 48%, transparent 76%);
-  opacity:.35;
-  animation:glass-card-breathe var(--breathe-dur,9.8s) ease-in-out var(--breathe-delay,0s) infinite alternate;
+  background:radial-gradient(85% 75% at 14% 0%, rgba(138,244,211,.14), rgba(176,148,255,.09) 48%, transparent 76%);
+  opacity:.3;
+  animation:glass-card-breathe var(--breathe-dur,8.4s) ease-in-out var(--breathe-delay,0s) infinite alternate;
 }
 @keyframes glass-card-breathe {
-  0% { opacity:.26 }
-  100% { opacity:.84 }
+  0% { opacity:.22 }
+  100% { opacity:1 }
 }
 :is(.thread,.scenario-card,.world-card,.islander,.huideng-banner)::after {
   content:''; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
-  background:radial-gradient(230px circle at var(--mx,50%) var(--my,50%), rgba(138,244,211,.10), transparent 68%);
-  opacity:var(--glow,0); transition:opacity .32s ease;
+  background:radial-gradient(240px circle at var(--mx,50%) var(--my,50%), rgba(138,244,211,.18), transparent 68%);
+  opacity:var(--glow,0); transition:opacity .28s ease;
 }
 .thread:has(>button:first-child:is(:active,[data-pressed])) { transform:scale(.984); transition-duration:55ms }
 .thread>button:first-child>span:not(.cluster) { min-width:0; flex:1 }

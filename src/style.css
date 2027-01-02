@@ -46,17 +46,17 @@ h3 { font-size:16px; font-weight:600 }
 .app-aurora {
   position:absolute; inset:-18%;
   background:
-    radial-gradient(40% 34% at 22% 20%, rgba(92,76,184,.26), transparent 72%),
-    radial-gradient(38% 36% at 80% 78%, rgba(28,152,140,.20), transparent 72%),
-    radial-gradient(34% 30% at 76% 16%, rgba(56,88,162,.18), transparent 74%);
-  filter:blur(46px); opacity:.78;
-  animation:app-aurora-drift 26s ease-in-out infinite alternate;
+    radial-gradient(42% 36% at 22% 20%, rgba(98,80,204,.34), transparent 70%),
+    radial-gradient(40% 38% at 80% 78%, rgba(28,168,156,.26), transparent 70%),
+    radial-gradient(36% 32% at 76% 16%, rgba(56,98,186,.24), transparent 72%);
+  filter:blur(44px); opacity:.94;
+  animation:app-aurora-drift 18s ease-in-out infinite alternate;
   will-change:transform;
 }
 @keyframes app-aurora-drift {
-  0% { transform:translate3d(-2%,-1.2%,0) scale(1) }
-  50% { transform:translate3d(2.2%,1.4%,0) scale(1.05) }
-  100% { transform:translate3d(-1%,2%,0) scale(1.015) }
+  0% { transform:translate3d(-3%,-1.8%,0) scale(1) }
+  50% { transform:translate3d(3%,2%,0) scale(1.07) }
+  100% { transform:translate3d(-1.5%,2.8%,0) scale(1.02) }
 }
 .app-grain {
   position:absolute; inset:0; opacity:.032; mix-blend-mode:overlay;

@@ -147,7 +147,7 @@ test('portraitBreathConfig and portraitMood generate safe anchors and determinis
   assert.deepEqual(mio, mio2)
   assert.equal(mio.cropX, 0.67)
   assert.equal(mio.cropY, 0.46)
-  assert.ok(mio.period >= 5.6 && mio.period <= 7.5)
+  assert.ok(mio.period >= 4.2 && mio.period <= 5.5)
   assert.ok(mio.phase >= 0 && mio.phase < 1)
   assert.equal(mio.mood.style, 0)
 

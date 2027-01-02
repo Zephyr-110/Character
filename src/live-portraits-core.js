@@ -175,44 +175,44 @@ export function portraitMood(c = {}) {
     return {
       style: 1, // starlight / gentle fantasy glints
       accent: tintGlow || [0.64, 0.96, 0.85],
-      secondary: [1.0, 0.92, 0.68],
-      shimmer: 0.036,
-      moteAlpha: 0.22,
+      secondary: [1.0, 0.93, 0.68],
+      shimmer: 0.13,
+      moteAlpha: 0.62,
     }
   }
   if (tags.includes('悬疑推理')) {
     return {
       style: 2, // moonlit mist & soft diagonal night specks
-      accent: tintGlow || [0.70, 0.80, 1.0],
-      secondary: [0.85, 0.78, 1.0],
-      shimmer: 0.032,
-      moteAlpha: 0.17,
+      accent: tintGlow || [0.68, 0.82, 1.0],
+      secondary: [0.86, 0.78, 1.0],
+      shimmer: 0.12,
+      moteAlpha: 0.54,
     }
   }
   if (tags.includes('游戏搭子')) {
     return {
-      style: 3, // soft cyan/lavender micro-sparks
-      accent: tintGlow || [0.56, 0.96, 0.84],
-      secondary: [0.76, 0.68, 1.0],
-      shimmer: 0.034,
-      moteAlpha: 0.20,
+      style: 3, // crisp cyan/lavender micro-sparks
+      accent: tintGlow || [0.54, 0.97, 0.85],
+      secondary: [0.78, 0.68, 1.0],
+      shimmer: 0.13,
+      moteAlpha: 0.60,
     }
   }
   if (tags.includes('心动剧情')) {
     return {
       style: 0, // warm bokeh dust & gentle sunset/radio glow
-      accent: tintGlow || [1.0, 0.84, 0.70],
-      secondary: [1.0, 0.74, 0.82],
-      shimmer: 0.036,
-      moteAlpha: 0.21,
+      accent: tintGlow || [1.0, 0.85, 0.68],
+      secondary: [1.0, 0.74, 0.84],
+      shimmer: 0.13,
+      moteAlpha: 0.60,
     }
   }
   return {
     style: 0, // calm midnight-radio warm dust
-    accent: tintGlow || [0.72, 0.95, 0.87],
-    secondary: [1.0, 0.89, 0.74],
-    shimmer: 0.030,
-    moteAlpha: 0.18,
+    accent: tintGlow || [0.72, 0.96, 0.88],
+    secondary: [1.0, 0.89, 0.72],
+    shimmer: 0.11,
+    moteAlpha: 0.55,
   }
 }
 
@@ -238,7 +238,7 @@ export function portraitBreathConfig(c = {}, { positionStr, index = 0 } = {}) {
     cropY: crop.y,
     anchorX: clamp(rawAnchorX, 0.24, 0.76),
     anchorY: clamp(rawAnchorY, 0.18, 0.50),
-    period: Number((5.6 + u1 * 1.9).toFixed(3)), // 5.6s - 7.5s calm resting breath
+    period: Number((4.2 + u1 * 1.3).toFixed(3)), // 4.2s - 5.5s calm perceptible resting breath
     phase: Number(u2.toFixed(4)),
     seed: Number((u3 * 100).toFixed(3)),
     mood: portraitMood(c),
