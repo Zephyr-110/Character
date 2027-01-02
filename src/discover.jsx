@@ -87,6 +87,9 @@ export function Sidebar({ page, go, modal, characters, data, current, openChat, 
         <IconBtn label="收起侧栏" onClick={toggle}><PanelLeftClose size={19}/></IconBtn>
       </div>
       <button className="primary create" onClick={() => modal({ kind: 'edit' })}><Plus size={20}/>创建角色</button>
+      <button className={`agent-entry ${page === 'agent' ? 'selected' : ''}`} aria-current={page === 'agent' ? 'page' : undefined} onClick={() => go('agent')}>
+        <Sparkles size={17}/><span>Agent</span><small>创作台</small>
+      </button>
       <nav>{Object.entries(pages).map(([id, { label, icon: Icon }]) =>
         <button key={id} className={page === id ? 'selected' : ''} aria-current={page === id ? 'page' : undefined} onClick={() => go(id)}><Icon size={20}/>{label}</button>)}</nav>
       <div className="side-scroll">

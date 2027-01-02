@@ -12,6 +12,8 @@ const ALLOWED_OPS = new Set([
   'set_clock',
   'advance_clock',
   'upsert_character',
+  'set_character_image',
+  'set_scene_wallpaper',
   'promote_npc',
   'delete_character',
   'upsert_relation',
@@ -34,6 +36,7 @@ const ALLOWED_OPS = new Set([
 export function buildWorldDossier(world, {
   nickname = '玩家',
   userMessage = '',
+  attachments = [],
   recentMainCount = 24,
   recentDirectorCount = 10,
 } = {}) {
@@ -100,7 +103,7 @@ export function buildWorldDossier(world, {
   }
 
   if (mainMsgs.length) {
-    lines.push(`\n【当前场景近期主剧情（含角色心声，仅上帝可见）】`)
+    lines.push(`\n【当前场景近期主剧情（含角色心声，仅世界 Agent 可见）】`)
     for (const m of mainMsgs) {
       const who = m.role === 'user' ? nickname : (m.speaker || nameOf(m.author) || '角色')
       const vis = Array.isArray(m.visibleTo) && m.visibleTo.length
@@ -111,14 +114,49 @@ export function buildWorldDossier(world, {
   }
 
   if (dirMsgs.length) {
-    lines.push('\n【此前上帝旁聊记录（仅玩家与上帝可见）】')
+    lines.push('\n【此前世界 Agent 旁聊记录（仅玩家与 Agent 可见）】')
     for (const m of dirMsgs) {
-      lines.push(`${m.role === 'user' ? '玩家' : '上帝助手'}：${m.content.replace(/\n+/g, ' ').slice(0, 400)}`)
+      const attNote = Array.isArray(m.attachments) && m.attachments.length
+        ? ` [附件:${m.attachments.map(a => `${a.ref || a.name}(${a.kind === 'image' ? `图,artId=${a.artId}` : '文档'})`).join(', ')}]`
+        : ''
+      lines.push(`${m.role === 'user' ? '玩家' : '世界 Agent'}${attNote}：${m.content.replace(/\n+/g, ' ').slice(0, 400)}`)
     }
   }
 
-  lines.push(`\n【玩家本轮对上帝说】\n${userMessage}`)
-  return lines.join('\n').slice(0, 46000)
+  // Collect recently uploaded image references from history + current turn so user can refer to "图1" across turns
+  const knownImages = []
+  const seenArt = new Set()
+  for (const m of dirMsgs) {
+    for (const a of (m.attachments || [])) {
+      if (a?.kind === 'image' && a.artId && !seenArt.has(a.artId)) {
+        seenArt.add(a.artId)
+        knownImages.push(a)
+      }
+    }
+  }
+  for (const a of (Array.isArray(attachments) ? attachments : [])) {
+    if (a?.kind === 'image' && a.artId && !seenArt.has(a.artId)) {
+      seenArt.add(a.artId)
+      knownImages.push(a)
+    }
+  }
+  if (knownImages.length) {
+    lines.push('\n【当前可用上传图片附件（可在 set_character_image / upsert_character 的 imageRef，或 set_scene_wallpaper 的 wallpaperRef 中引用）】')
+    for (const img of knownImages) {
+      lines.push(`- ${img.ref || img.artId}：${img.name || '图片'}（artId:${img.artId}${img.size ? `，尺寸:${img.size}` : ''}）`)
+    }
+  }
+
+  const textFiles = (Array.isArray(attachments) ? attachments : []).filter(a => a?.kind === 'text' && a.content)
+  if (textFiles.length) {
+    lines.push('\n【玩家本轮上传的文本文档】')
+    for (const f of textFiles) {
+      lines.push(`--- ${f.ref || '文档'}：${f.name || '未命名文档'} ---\n${String(f.content).slice(0, 12000)}`)
+    }
+  }
+
+  lines.push(`\n【玩家本轮对世界 Agent 说】\n${userMessage || '（请查看我上传的附件）'}`)
+  return lines.join('\n').slice(0, 56000)
 }
 
 function extractJsonObject(raw) {
@@ -174,9 +212,41 @@ export function parseGodResponse(rawText) {
   }
 }
 
+export function resolveWorldOpAttachments(ops, knownImages = []) {
+  const byKey = new Map()
+  for (const img of knownImages) {
+    if (!img?.artId) continue
+    if (img.ref) byKey.set(String(img.ref).trim().toLowerCase(), img)
+    byKey.set(String(img.artId).trim().toLowerCase(), img)
+    if (img.name) byKey.set(String(img.name).trim().toLowerCase(), img)
+  }
+  const lookup = ref => {
+    const raw = String(ref || '').trim()
+    if (!raw) return null
+    const clean = raw.replace(/^\[|\]$/g, '').trim().toLowerCase()
+    return byKey.get(clean) || byKey.get(raw.toLowerCase()) || null
+  }
+  return ops.map(op => {
+    const data = { ...(op.data || {}) }
+    if ((op.op === 'upsert_character' || op.op === 'set_character_image') && (data.imageRef || data.image)) {
+      const hit = lookup(data.imageRef || data.image)
+      if (hit) data.image = `/api/art/${hit.artId}/image`
+      delete data.imageRef
+    }
+    if ((op.op === 'set_scene_wallpaper' || op.op === 'update_scene') && (data.wallpaperRef || data.wallpaperId)) {
+      const hit = lookup(data.wallpaperRef || data.wallpaperId)
+      if (hit) data.wallpaperId = hit.artId
+      delete data.wallpaperRef
+    }
+    return { ...op, data }
+  })
+}
+
 export async function runGodTurn({
   world,
   userMessage,
+  attachments = [],
+  visionImages = [],
   nickname = '玩家',
   discussOnly = false,
   provider,
@@ -186,9 +256,9 @@ export async function runGodTurn({
   const instructionHint = discussOnly
     ? `${userMessage}\n（系统提示：玩家当前勾选了「仅讨论不改数据」，请只分析讨论，ops 必须返回 []。）`
     : userMessage
-  const source = buildWorldDossier(world, { nickname, userMessage: instructionHint })
+  const source = buildWorldDossier(world, { nickname, userMessage: instructionHint, attachments })
   let raw = ''
-  for await (const chunk of reply({ task: 'god', source }, provider, signal, request)) {
+  for await (const chunk of reply({ task: 'god', source, images: visionImages }, provider, signal, request)) {
     raw += chunk
   }
   const result = parseGodResponse(raw)
@@ -200,5 +270,16 @@ export async function runGodTurn({
       suggestRegenerate: false,
     }
   }
-  return result
+  const knownImages = []
+  for (const m of (world.directorMessages || [])) {
+    for (const a of (m.attachments || [])) if (a?.kind === 'image' && a.artId) knownImages.push(a)
+  }
+  for (const a of (Array.isArray(attachments) ? attachments : [])) {
+    if (a?.kind === 'image' && a.artId) knownImages.push(a)
+  }
+  return {
+    ...result,
+    safeOps: resolveWorldOpAttachments(result.safeOps, knownImages),
+    confirmOps: resolveWorldOpAttachments(result.confirmOps, knownImages),
+  }
 }

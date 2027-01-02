@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react'
 import {
   ArrowRight, BookOpen, Check, ChevronRight, Clock3, Earth, Feather, Mail, MailOpen,
-  MapPin, MessageCircle, Moon, Plus, RotateCcw, Send, Ship, Trash2, Upload, UsersRound,
+  MapPin, MessageCircle, Moon, Plus, RotateCcw, Send, Ship, Sparkles, Trash2, Upload, UsersRound,
 } from 'lucide-react'
 import { MenuBtn, Portrait, IconBtn } from './discover'
 import { Dialog } from './dialogs'
@@ -76,6 +76,7 @@ function Overview({
       <header className="topbar">
         <MenuBtn {...{ toggle, collapsed }}/><h2>我的世界</h2>
         <div className="worlds-top-actions">
+          <button type="button" className="secondary" onClick={() => go('agent')}><Sparkles size={15}/><span>Agent 帮建</span></button>
           <button type="button" className="secondary" onClick={importWorld}><Upload size={15}/><span>导入世界包</span></button>
           <button type="button" className="primary" onClick={createWorld}><Plus size={16}/><span>创建世界</span></button>
         </div>
@@ -94,10 +95,11 @@ function Overview({
         {!userWorlds.length ? <div className="empty worlds-empty">
           <Earth size={42}/>
           <h3>开启你的第一个持久化世界</h3>
-          <p>每个世界拥有独立的时间线、人物志、认知隔离记忆库和专属上帝助手。可以直接在「发现角色」开聊自动创建，也可以手动创建或批量导入其他 AI 生成的设定。</p>
+          <p>每个世界拥有独立的时间线、人物志、认知隔离记忆库和专属世界 Agent。可以在「发现角色」开聊自动创建，让 Agent 帮建，或手动创建/导入设定包。</p>
           <div className="inline-actions">
-            <button type="button" className="primary" onClick={createWorld}><Plus size={16}/>创建新世界</button>
-            <button type="button" className="secondary" onClick={importWorld}><Upload size={15}/>导入世界设定包</button>
+            <button type="button" className="primary" onClick={() => go('agent')}><Sparkles size={16}/>让 Agent 帮我建</button>
+            <button type="button" className="secondary" onClick={createWorld}><Plus size={16}/>手动创建</button>
+            <button type="button" className="secondary" onClick={importWorld}><Upload size={15}/>导入设定包</button>
           </div>
         </div> : <div className="world-grid">
           {userWorlds.map((w, idx) => {

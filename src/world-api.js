@@ -74,17 +74,36 @@ export const restoreServerVersion = (worldId, sceneId, payload = {}) =>
   })
 
 export const callServerGod = (worldId, payload, signal) =>
-  requestJson(`/api/worlds/${encodeURIComponent(worldId)}/god`, {
+  requestJson(`/api/worlds/${encodeURIComponent(worldId)}/agent`, {
     method: 'POST',
     body: payload,
     signal,
   })
+
+export const callWorldAgent = callServerGod
 
 export const clearServerDirector = worldId =>
   requestJson(`/api/worlds/${encodeURIComponent(worldId)}/director/clear`, {
     method: 'POST',
     body: {},
   })
+
+export const fetchAgentHistory = () => requestJson('/api/agent/history')
+
+export const uploadAgentImage = payload =>
+  requestJson('/api/agent/upload', { method: 'POST', body: payload })
+
+export const callCreatorAgent = (payload, signal) =>
+  requestJson('/api/agent/chat', { method: 'POST', body: payload, signal })
+
+export const applyAgentProposal = payload =>
+  requestJson('/api/agent/apply', { method: 'POST', body: payload })
+
+export const dismissAgentProposal = payload =>
+  requestJson('/api/agent/dismiss', { method: 'POST', body: payload })
+
+export const clearAgentHistory = () =>
+  requestJson('/api/agent/clear', { method: 'POST', body: {} })
 
 export const listServerArt = ({ worldId, sceneId, ownerId } = {}) => {
   const q = new URLSearchParams()

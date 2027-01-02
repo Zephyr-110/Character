@@ -259,6 +259,18 @@ export function openWorldStore(directory, options = {}) {
     );
     CREATE INDEX IF NOT EXISTS idx_art_user ON art_assets(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_art_scene ON art_assets(user_id, scene_id);
+
+    CREATE TABLE IF NOT EXISTS agent_messages (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      proposals_json TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_msgs_user ON agent_messages(user_id, seq);
   `)
 
   // Safe schema migrations for existing SQLite databases
@@ -535,6 +547,7 @@ export function openWorldStore(directory, options = {}) {
     if (meta && typeof meta === 'object') {
       if (meta.target) msg.target = meta.target
       if (meta.speechMode) msg.speechMode = meta.speechMode
+      if (Array.isArray(meta.attachments) && meta.attachments.length) msg.attachments = meta.attachments
     }
     const sd = parseJson(r.state_delta_json, null)
     if (sd && typeof sd === 'object') {
@@ -1013,6 +1026,34 @@ export function openWorldStore(directory, options = {}) {
             }
           }
           applied.push(rawOp.summary || `${existingRow ? '更新' : '新增'}人物「${merged.name}」`)
+        } else if (op === 'set_character_image') {
+          const cid = resolveCharRef(worldId, user.userId, data.id || data.characterId || data.name)
+          if (!cid || cid === 'player') throw new ChatError('未找到要更换立绘的人物。', 404)
+          const imgUrl = cleanStr(data.image || data.avatar, 600000)
+          if (!imgUrl || !/^(?:\/api\/art\/[a-zA-Z0-9_-]+\/image|\/portraits\/[a-zA-Z0-9_.-]+|data:image\/(?:png|jpeg|webp);base64,)/.test(imgUrl)) {
+            throw new ChatError('无效的人物立绘地址。', 400)
+          }
+          const pos = data.position ? cleanStr(data.position, 32) : null
+          if (pos) {
+            db.prepare('UPDATE world_characters SET avatar = ?, position = ?, updated_at = ? WHERE id = ? AND world_id = ? AND user_id = ?')
+              .run(imgUrl, pos, ts, cid, worldId, user.userId)
+          } else {
+            db.prepare('UPDATE world_characters SET avatar = ?, updated_at = ? WHERE id = ? AND world_id = ? AND user_id = ?')
+              .run(imgUrl, ts, cid, worldId, user.userId)
+          }
+          applied.push(rawOp.summary || '更新人物立绘')
+        } else if (op === 'set_scene_wallpaper') {
+          const sid = cleanStr(data.sceneId || data.id, 64) || w.active_scene_id
+          const cur = db.prepare('SELECT id FROM scenes WHERE id = ? AND world_id = ? AND user_id = ?').get(sid, worldId, user.userId)
+          if (!cur) throw new ChatError('未找到目标场景。', 404)
+          const wid = cleanStr(data.wallpaperId || data.artId, 64)
+          if (wid) {
+            const artRow = db.prepare('SELECT id FROM art_assets WHERE id = ? AND user_id = ?').get(wid, user.userId)
+            if (!artRow) throw new ChatError('未找到要绑定的背景图片。', 404)
+          }
+          db.prepare('UPDATE scenes SET wallpaper_id = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND world_id = ? AND user_id = ?')
+            .run(wid, ts, sid, worldId, user.userId)
+          applied.push(rawOp.summary || (wid ? '更新场景背景图' : '清除场景背景图'))
         } else if (op === 'promote_npc') {
           const cid = resolveCharRef(worldId, user.userId, data.id || data.characterId || data.name)
           if (!cid || cid === 'player') throw new ChatError('未找到要升格的 NPC。', 404)
@@ -1681,23 +1722,46 @@ export function openWorldStore(directory, options = {}) {
     })
   }
 
-  function appendDirectorExchange(user, worldId, { userContent, assistantContent, sceneId = '' } = {}) {
+  function sanitizeStoredAttachments(list) {
+    if (!Array.isArray(list)) return []
+    return list.slice(0, 8).map(a => {
+      if (!a || typeof a !== 'object') return null
+      const kind = a.kind === 'image' ? 'image' : 'text'
+      const item = {
+        ref: cleanStr(a.ref, 32),
+        kind,
+        name: cleanStr(a.name, 120) || (kind === 'image' ? '图片' : '文档'),
+      }
+      if (kind === 'image') {
+        item.artId = cleanStr(a.artId, 64)
+        item.url = item.artId ? `/api/art/${item.artId}/image` : cleanStr(a.url, 200)
+        if (a.size) item.size = cleanStr(a.size, 32)
+      } else {
+        item.chars = Math.max(0, Math.floor(Number(a.chars) || Number(a.content?.length) || 0))
+      }
+      return item
+    }).filter(Boolean)
+  }
+
+  function appendDirectorExchange(user, worldId, { userContent, userAttachments = [], assistantContent, sceneId = '' } = {}) {
     assertTextQuota(user, (userContent?.length || 0) + (assistantContent?.length || 0))
     return tx(() => {
       const w = requireWorldRow(user, worldId)
       const ts = now()
       const sid = cleanStr(sceneId, 64) || w.active_scene_id
+      const cleanAtts = sanitizeStoredAttachments(userAttachments)
+      const metaJson = cleanAtts.length ? JSON.stringify({ attachments: cleanAtts }) : '{}'
       let seq = (db.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE world_id = ? AND channel = 'director'").get(worldId)?.m || 0) + 1
-      if (cleanStr(userContent, 3000)) {
+      if (cleanStr(userContent, 3000) || cleanAtts.length) {
         db.prepare(`
-          INSERT INTO messages (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, interrupted, opening, created_at)
-          VALUES (?, ?, ?, ?, 'director', ?, '', 'user', '', '玩家', ?, '[]', '{}', '[]', '', 0, 0, ?)
-        `).run(randomUUID(), worldId, sid, user.userId, seq++, cleanStr(userContent, 3000), ts)
+          INSERT INTO messages (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, meta_json, interrupted, opening, created_at)
+          VALUES (?, ?, ?, ?, 'director', ?, '', 'user', '', '玩家', ?, '[]', '{}', '[]', '', ?, 0, 0, ?)
+        `).run(randomUUID(), worldId, sid, user.userId, seq++, cleanStr(userContent, 3000), metaJson, ts)
       }
       if (cleanStr(assistantContent, 10000)) {
         db.prepare(`
-          INSERT INTO messages (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, interrupted, opening, created_at)
-          VALUES (?, ?, ?, ?, 'director', ?, '', 'assistant', 'god', '上帝助手', ?, '[]', '{}', '[]', '', 0, 0, ?)
+          INSERT INTO messages (id, world_id, scene_id, user_id, channel, seq, turn_id, role, author_id, speaker, content, visible_to_json, world_time_json, versions_json, state_delta_json, meta_json, interrupted, opening, created_at)
+          VALUES (?, ?, ?, ?, 'director', ?, '', 'assistant', 'agent', '世界 Agent', ?, '[]', '{}', '[]', '', '{}', 0, 0, ?)
         `).run(randomUUID(), worldId, sid, user.userId, seq++, cleanStr(assistantContent, 10000), ts + 1)
       }
       bumpWorld(worldId, user.userId, ts)
@@ -1712,6 +1776,80 @@ export function openWorldStore(directory, options = {}) {
       bumpWorld(worldId, user.userId)
       return getWorld(user, worldId)
     })
+  }
+
+  function mapAgentMessageRow(r) {
+    return {
+      id: r.id,
+      seq: r.seq,
+      role: r.role,
+      content: r.content,
+      attachments: parseJson(r.attachments_json, []),
+      proposals: parseJson(r.proposals_json, []),
+      createdAt: r.created_at,
+    }
+  }
+
+  function listAgentMessages(user, limit = 80) {
+    const cap = Math.max(1, Math.min(200, Math.floor(Number(limit) || 80)))
+    const rows = db.prepare('SELECT * FROM agent_messages WHERE user_id = ? ORDER BY seq DESC LIMIT ?')
+      .all(user.userId, cap)
+      .reverse()
+    return rows.map(mapAgentMessageRow)
+  }
+
+  function appendAgentExchange(user, { userContent = '', userAttachments = [], assistantContent = '', proposals = [] } = {}) {
+    const cleanUser = cleanStr(userContent, 6000)
+    const cleanAssistant = cleanStr(assistantContent, 16000)
+    const cleanAtts = sanitizeStoredAttachments(userAttachments)
+    const cleanProposals = Array.isArray(proposals) ? proposals.slice(0, 12) : []
+    assertTextQuota(user, cleanUser.length + cleanAssistant.length + JSON.stringify(cleanProposals).length)
+    return tx(() => {
+      const ts = now()
+      let seq = (db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM agent_messages WHERE user_id = ?').get(user.userId)?.m || 0) + 1
+      let userMsg = null
+      let assistantMsg = null
+      if (cleanUser || cleanAtts.length) {
+        const uid = randomUUID()
+        db.prepare(`
+          INSERT INTO agent_messages (id, user_id, seq, role, content, attachments_json, proposals_json, created_at)
+          VALUES (?, ?, ?, 'user', ?, ?, '[]', ?)
+        `).run(uid, user.userId, seq++, cleanUser, JSON.stringify(cleanAtts), ts)
+        userMsg = { id: uid, seq: seq - 1, role: 'user', content: cleanUser, attachments: cleanAtts, proposals: [], createdAt: ts }
+      }
+      if (cleanAssistant || cleanProposals.length) {
+        const aid = randomUUID()
+        db.prepare(`
+          INSERT INTO agent_messages (id, user_id, seq, role, content, attachments_json, proposals_json, created_at)
+          VALUES (?, ?, ?, 'assistant', ?, '[]', ?, ?)
+        `).run(aid, user.userId, seq++, cleanAssistant, JSON.stringify(cleanProposals), ts + 1)
+        assistantMsg = { id: aid, seq: seq - 1, role: 'assistant', content: cleanAssistant, attachments: [], proposals: cleanProposals, createdAt: ts + 1 }
+      }
+      return { userMessage: userMsg, assistantMessage: assistantMsg, messages: listAgentMessages(user) }
+    })
+  }
+
+  function updateAgentProposalStatus(user, messageId, proposalId, status, result = null) {
+    return tx(() => {
+      const row = db.prepare('SELECT * FROM agent_messages WHERE id = ? AND user_id = ?').get(cleanStr(messageId, 64), user.userId)
+      if (!row) throw new ChatError('未找到对应的 Agent 提案消息。', 404)
+      const proposals = parseJson(row.proposals_json, [])
+      let matched = null
+      const next = proposals.map(p => {
+        if (p.id !== proposalId) return p
+        matched = { ...p, status, ...(result ? { result } : {}) }
+        return matched
+      })
+      if (!matched) throw new ChatError('未找到指定的创建方案。', 404)
+      db.prepare('UPDATE agent_messages SET proposals_json = ? WHERE id = ? AND user_id = ?')
+        .run(JSON.stringify(next), row.id, user.userId)
+      return { proposal: matched, messages: listAgentMessages(user) }
+    })
+  }
+
+  function clearAgentHistory(user) {
+    db.prepare('DELETE FROM agent_messages WHERE user_id = ?').run(user.userId)
+    return { ok: true, messages: [] }
   }
 
   function saveArt(user, { id, worldId = '', sceneId = '', ownerId = '', atSeq = 0, prompt = '', size = '1536x1024', star = false, dataUrl } = {}) {
@@ -1803,6 +1941,15 @@ export function openWorldStore(directory, options = {}) {
     const abs = join(artRoot, row.file_name)
     if (!existsSync(abs)) throw new ChatError('图片文件已丢失。', 404)
     return { mime: row.mime, bytes: readFileSync(abs) }
+  }
+
+  function readArtDataUrl(user, artId) {
+    try {
+      const { mime, bytes } = readArtBinary(user, artId)
+      return `data:${mime};base64,${bytes.toString('base64')}`
+    } catch {
+      return null
+    }
   }
 
   function getSyncSnapshot(user, { activeWorldId } = {}) {
@@ -2156,11 +2303,16 @@ export function openWorldStore(directory, options = {}) {
     restoreLastVersion,
     appendDirectorExchange,
     clearDirectorHistory,
+    listAgentMessages,
+    appendAgentExchange,
+    updateAgentProposalStatus,
+    clearAgentHistory,
     saveArt,
     listArt,
     updateArt,
     deleteArt,
     readArtBinary,
+    readArtDataUrl,
     getSyncSnapshot,
     migrateLegacyBundle,
     exportBackup,

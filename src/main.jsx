@@ -8,6 +8,7 @@ import { Dialog, RolePreview, Editor, SettingsDialog, GroupEditor, ThreadDialog,
 import { fetchAndroidLatest, getAndroidVersion, isAndroidApp } from './native-bridge.js'
 import { Conversation } from './conversation'
 import { Worlds } from './worlds'
+import { AgentStudio } from './agent-studio.jsx'
 import { CreateWorldDialog, ImportRoleToWorldDialog, ImportWorldDialog } from './world-dialogs'
 import {
   applyServerWorldOps, createPreviewWorld, createServerWorld, deleteServerTemplate,
@@ -168,7 +169,7 @@ function App({ initialSnap, initialModels, user }) {
   const [emptyIsland] = useState(newIsland)
   const island = data.worlds?.huideng || emptyIsland
   const visiting = residents.find(r => path === islandPath(r.id))
-  const page = currentWorldId ? 'chat' : visiting ? 'worlds' : ['chats', 'mine', 'favorites', 'groups', 'worlds'].includes(path) ? path : 'home'
+  const page = currentWorldId ? 'chat' : visiting ? 'worlds' : ['chats', 'mine', 'favorites', 'groups', 'worlds', 'agent'].includes(path) ? path : 'home'
 
   const applySyncSnap = useCallback(snap => {
     const next = snapshotToAppData(snap)
@@ -315,7 +316,7 @@ function App({ initialSnap, initialModels, user }) {
     appRef,
     mainRef: main,
     page,
-    enabled: !currentWorldId && !visiting && !dialog && !reauthNeeded && !androidUpdate,
+    enabled: !currentWorldId && !visiting && page !== 'agent' && !dialog && !reauthNeeded && !androidUpdate,
     mobileOpen: mobile,
     setMobile,
     onSwitchTab: target => go(target),
@@ -344,7 +345,7 @@ function App({ initialSnap, initialModels, user }) {
   }, [])
 
   useEffect(() => {
-    document.title = `${activeWorld?.name || visiting?.name || (page === 'worlds' ? '我的世界' : '角色聊天')} · Echo`
+    document.title = `${activeWorld?.name || visiting?.name || (page === 'worlds' ? '我的世界' : page === 'agent' ? 'Agent 创作台' : '角色聊天')} · Echo`
   }, [activeWorld, visiting, page])
 
   useEffect(() => watchSession(user.id, event => {
@@ -676,7 +677,22 @@ function App({ initialSnap, initialModels, user }) {
           <h3>{loadingWorldId ? '正在载入世界…' : '正在同步…'}</h3>
           <button type="button" className="secondary" onClick={() => go('worlds')}>返回我的世界</button>
         </div>
-      ) : page === 'worlds' ? <Worlds
+      ) : page === 'agent' ? <AgentStudio
+        data={data}
+        currentModel={currentModel}
+        characters={characters}
+        openChat={openChat}
+        openWorld={openWorld}
+        go={go}
+        modal={modal}
+        toggle={toggle}
+        collapsed={collapsed}
+        onTemplateSaved={tpl => {
+          if (!tpl?.id) return
+          setData(old => ({ ...old, custom: [tpl, ...old.custom.filter(item => item.id !== tpl.id)] }))
+        }}
+        onWorldCreated={w => upsertWorldState(w)}
+      /> : page === 'worlds' ? <Worlds
         key={island.run + path}
         save={island}
         change={updateIsland}
@@ -689,7 +705,7 @@ function App({ initialSnap, initialModels, user }) {
         {...{ visiting, go, goBack, modal, data, models, currentModel, drafts, toggle, collapsed }}
         saveReading={reading => savePrefs({ reading })}
       /> : <Discover key={page} {...common} views={views} queryRef={queryRef} startScenario={startScenario} livePortraits={livePortraits} portraitLayers={portraitLayers} livePaused={livePaused}/>}
-      {!currentWorldId && !visiting && <MobileNav page={page} go={go}/>}
+      {!currentWorldId && !visiting && page !== 'agent' && <MobileNav page={page} go={go}/>}
     </main>
 
     {showLegacyBanner && !currentWorldId && <div role="region" className="legacy-banner" aria-label="同步旧版记录">

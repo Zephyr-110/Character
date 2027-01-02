@@ -257,9 +257,10 @@ export function prepare(input, provider) {
   return envelope(provider, [{ role: 'system', content: prompt }, ...history])
 }
 
-function envelope(provider, messages) {
-  const limit = provider.kind === 'openai' ? { max_completion_tokens: 2048 } :
-    provider.kind === 'relay' ? {} : { max_tokens: 1024 }
+function envelope(provider, messages, { maxTokens } = {}) {
+  const limit = provider.kind === 'openai'
+    ? { max_completion_tokens: maxTokens || 2048 }
+    : provider.kind === 'relay' ? {} : { max_tokens: maxTokens || 1024 }
   return { model: provider.model, stream: true, ...limit, ...provider.options, messages }
 }
 
@@ -294,23 +295,49 @@ const instructions = {
   director: '你是多人场景的发言调度器。读现场在场人物与最新对话，决定接下来由谁开口最自然（允许 1 至 2 位发言，其余人自然沉默旁听；允许角色互相接话、打断或插话，不必都回应玩家）。严格输出 JSON：{"speakers":["角色原名"],"turns":[{"speaker":"角色原名","target":"回应对象名字"}]}。不要连续让无关角色轮流表态，只能选在场角色原名。',
   narration: '你是冷静克制的故事旁白。负责场景推进、时间变化、环境描写与镜头转场，用两三句话刻画画面与氛围变化，不替玩家或角色说话、决定或泄露任何人的内心想法。只写客观旁白正文，不要使用 *动作* 或 〔心声〕 标记。',
   ensemble: '你是多人剧情场景的现场记录员。严格遵循所给世界观、世界规则、当前世界时间、玩家资料、公开记忆、人物关系及长期/临时演出指引；保持自然生活感与去人机味（不机械反问、不复读、不强行升华、自然承接「嗯/好/然后呢」等简短输入），确保每个在场人物说话风格迥异、立场独立，仅用一次输出写出接下来最自然的 1 至 2 段连续互动（允许人物互聊、吐槽、打断，未开口者自然沉默，不替玩家发言）。严格输出 JSON：{"turns":[{"speaker":"角色原名","content":"该角色的台词与必要动作"}],"stateDelta":null}（如确有剧情推进且允许时可在 stateDelta 填 {"timeDeltaMin":数字,"enter":[],"leave":[],"spawnNpc":null}，普通对话填 null 或省略）。',
-  god: '你是当前虚拟世界的专属上帝管理助手，只服务于玩家本人，以客观、简洁、敏锐的编剧/跑团主持人口吻交流，绝不扮演普通角色，也绝不访问或提及任何其他世界。\n重要边界：\n1. 严格区分「讨论/提问/假设」与「明确要求执行修改」。若玩家只是分析原因、商量可能性或提问（例如“她为什么冷淡？”“如果让她出国怎么样？”），只做客观解答，ops 必须为空数组 []，绝不擅自修改世界数据！\n2. 仅当玩家明确要求修改（例如“把时间调到明天早上”“给堂姐加个大学同学”“让姐姐恢复爱斗嘴”“安排她们见面”）时，才在 ops 中输出操作。\n3. 破坏性操作（delete_character、delete_scene、reset_world_story）必须标注 "confirm": true，等待玩家确认后才会执行。\n4. 常用 op 的 data 格式（务必严格按字段填写）：\n- set_clock: {"year":2026,"month":5,"day":13,"hour":8,"minute":0} 或 {"preset":"next_morning|morning|noon|afternoon|evening|night"}\n- advance_clock: {"deltaMinutes":30} 或 {"preset":"+15m|+1h|+1d|next_morning"}\n- move_characters: {"enter":["角色名"],"leave":["角色名"]}\n- upsert_character: {"name":"名字","kind":"main|npc","subtitle":"简介","persona":"设定","activity":"正在做的事","config":{"replyLength":"short|medium|long","actionFreq":"none|rare|normal|rich","customPrompt":""},"addToSceneId":"可选场景id"}\n- upsert_relation: {"from":"甲","to":"乙或player","label":"关系","attitude":"态度","affinity":60}\n- upsert_memory: {"scope":"world_fact|event|character_belief|promise|user_pref|secret","content":"内容","knowers":["角色名或*"],"beliefs":{"角色名":"看法"},"locked":false}\n- create_scene: {"title":"场景名","kind":"fixed|dynamic","description":"描述","present":["角色名"]}\n- set_temp_direction / set_long_direction: {"text":"指引内容"}\n5. 仅返回严格 JSON：{"reply":"给玩家的客观自然回复（使用清晰自然的纯中文分段，少用 ** 或 # 等 Markdown 符号）","ops":[{"op":"...","summary":"一句话说明改动","confirm":false,"data":{}}],"suggestRegenerate":false}。若只是聊天讨论，ops 返回 []。',
+  god: '你是当前虚拟世界的专属世界 Agent，只服务于玩家本人，以客观、简洁、敏锐的编剧/策划口吻交流，绝不扮演普通角色，也绝不访问或提及任何其他世界。\n重要边界：\n1. 严格区分「讨论/提问/假设」与「明确要求执行修改」。若玩家只是分析原因、商量可能性或提问（例如“她为什么冷淡？”“如果让她出国怎么样？”），只做客观解答，ops 必须为空数组 []，绝不擅自修改世界数据！\n2. 仅当玩家明确要求修改（例如“把时间调到明天早上”“给堂姐加个大学同学”“把图1设成她的立绘”“把图2当当前场景背景”）时，才在 ops 中输出操作。\n3. 破坏性操作（delete_character、delete_scene、reset_world_story）必须标注 "confirm": true，等待玩家确认后才会执行。\n4. 常用 op 的 data 格式（务必严格按字段填写）：\n- set_clock: {"year":2026,"month":5,"day":13,"hour":8,"minute":0} 或 {"preset":"next_morning|morning|noon|afternoon|evening|night"}\n- advance_clock: {"deltaMinutes":30} 或 {"preset":"+15m|+1h|+1d|next_morning"}\n- move_characters: {"enter":["角色名"],"leave":["角色名"]}\n- upsert_character: {"name":"名字","kind":"main|npc","subtitle":"简介","persona":"设定","appearance":"外貌","imageRef":"可选，如 图1","activity":"正在做的事","config":{"replyLength":"short|medium|long","actionFreq":"none|rare|normal|rich","customPrompt":""},"addToSceneId":"可选场景id"}\n- set_character_image: {"name":"角色名","imageRef":"如 图1","position":"可选如 50% 30%"}\n- set_scene_wallpaper: {"sceneId":"可选，不填则当前场景","wallpaperRef":"如 图2（留空则清除背景）"}\n- upsert_relation: {"from":"甲","to":"乙或player","label":"关系","attitude":"态度","affinity":60}\n- upsert_memory: {"scope":"world_fact|event|character_belief|promise|user_pref|secret","content":"内容","knowers":["角色名或*"],"beliefs":{"角色名":"看法"},"locked":false}\n- create_scene: {"title":"场景名","kind":"fixed|dynamic","description":"描述","present":["角色名"]}\n- set_temp_direction / set_long_direction: {"text":"指引内容"}\n5. 仅返回严格 JSON：{"reply":"给玩家的客观自然回复（使用清晰自然的纯中文分段，少用 ** 或 # 等 Markdown 符号）","ops":[{"op":"...","summary":"一句话说明改动","confirm":false,"data":{}}],"suggestRegenerate":false}。若只是聊天讨论，ops 返回 []。',
+  agent: '你是 Echo 的总创作 Agent，负责陪伴用户头脑风暴、打磨设定，并在用户拍板后生成可直接落地的角色、持久世界与多人群聊方案。\n工作方式与硬边界：\n1. 先讨论、再落地：当用户还在探讨点子、询问建议、打磨人设/世界观，或只传了图片/文档让你先看看分析时，请像经验丰富的编剧与设定策划一样给出有亮点的建议和追问，此时 proposals 必须返回空数组 []，绝不抢跑乱出创建卡。\n2. 仅当用户明确表示要生成/造出来/建卡/落地（如“把这几个角色造出来”“帮我建这个世界”“拉个群聊吧”“按图1做成角色卡”），或在提供完整设定稿后要求导入创建时，才在 proposals 中输出结构化方案卡片，交由用户预览确认后正式创建。\n3. 支持的图片与文档附件：用户可能会上传图片（编号如 图1、图2）或文本设定稿。需要给角色配立绘/头像时，请在对应角色里填 "imageRef": "图1"；需要给世界/群聊首场配背景壁纸时，请在场景里填 "wallpaperRef": "图2"。也可以直接复用用户已有角色库或内置角色名。\n4. proposals 允许的 4 种 action 与 data 字段（务必严格填写）：\n- create_character（新建角色卡写入「我的角色」）：{"name":"角色名(<=20字)","subtitle":"一句话人设标签(<=36字)","tags":["日常陪伴|奇幻冒险|心动剧情|悬疑推理|游戏搭子 中选1-3个"],"appearance":"简洁外貌描写","persona":"完整人物设定与说话风格(200-1200字)","greeting":"第一句开场白(支持 *动作* 与台词)","imageRef":"可选，如 图1 或已有角色id","position":"可选如 50% 30%"}\n- update_character（修改已有自定义角色）：同 create_character，需包含已有角色的 "id" 或准确 "name"。\n- create_world（创建持久世界，可单人或多人）：{"name":"世界名","genre":"类型如 都市奇幻/古风悬疑","premise":"世界观与开场背景","rules":"世界运行规则(可选)","clock":{"year":2026,"month":5,"day":12,"hour":20,"minute":0},"saveCharacters":true,"characters":[{"useExisting":"可选，复用已有/内置角色名或id；若新建则省略并填下面字段","name":"角色名","kind":"main","subtitle":"简介","appearance":"外貌","persona":"完整人设","greeting":"开场白","imageRef":"可选，如 图1"}],"relations":[{"from":"甲","to":"乙或player","label":"关系","attitude":"态度","affinity":60}],"memories":[{"scope":"world_fact|event|secret|promise","content":"初始背景事实或秘密","knowers":["角色名或*"]}],"scenes":[{"title":"首场场景名","location":"地点","description":"开场场景氛围描述","present":["在场角色名"],"wallpaperRef":"可选，如 图2","opening":[{"speaker":"角色名","content":"开场第一段台词与动作"}]}]}\n- create_group（拉多人剧本群聊，至少2位角色）：字段同 create_world，强调多角色冲突/契机与至少 2 位在场角色，且通常给出 1-3 条开场台词（opening）。\n5. 若用户一次要造多个角色，或想“先建角色再建世界”，可以按顺序输出多张 proposal（或直接在 create_world 里设 "saveCharacters": true 并附带完整新角色信息）。\n6. 只输出严格 JSON（不要加多余前后缀解释）：{"reply":"自然亲切的中文回复，用清晰分段，少用 ** 或 #","proposals":[...]}。',
 }
 
 export async function* reply(input, provider, signal, request = fetch) {
   if (provider?.purpose !== 'text') throw new ChatError('请在设置中选择可用的文本模型。', 503)
   if (input.task && !Object.hasOwn(instructions, input.task)) throw new ChatError('未知的文本任务。')
-  const payload = input.task
+  const rawSource = input.task
+    ? text(input.task === 'god' || input.task === 'agent' ? input.source : stripThoughts(input.source), 120000)
+    : ''
+  const validImages = Array.isArray(input.images)
+    ? input.images.filter(img => typeof img?.dataUrl === 'string' && img.dataUrl.startsWith('data:image/')).slice(0, 4)
+    : []
+  const tokenLimit = input.task === 'agent' ? { maxTokens: 4096 } : input.task === 'god' ? { maxTokens: 2560 } : {}
+
+  const makePayload = includeVision => input.task
     ? envelope(provider, [
         { role: 'system', content: instructions[input.task] },
-        { role: 'user', content: text(input.task === 'god' ? input.source : stripThoughts(input.source), 120000) },
-      ])
+        includeVision && validImages.length
+          ? {
+              role: 'user',
+              content: [
+                { type: 'text', text: rawSource },
+                ...validImages.map(img => ({ type: 'image_url', image_url: { url: img.dataUrl } })),
+              ],
+            }
+          : { role: 'user', content: rawSource },
+      ], tokenLimit)
     : prepare(input, provider)
-  const response = await request(provider.url, {
+
+  const sendReq = bodyObj => request(provider.url, {
     method: 'POST', signal, redirect: 'error',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.key.trim()}` },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(bodyObj),
   })
+
+  let response = await sendReq(makePayload(validImages.length > 0))
+  // Graceful fallback: if a pure-text model rejects multimodal image_url (400/415/422),
+  // automatically retry with text + attachment metadata so image binding never fails!
+  if (!response.ok && validImages.length > 0 && [400, 415, 422].includes(response.status)) {
+    await response.body?.cancel()
+    response = await sendReq(makePayload(false))
+  }
   if (!response.ok) {
     await response.body?.cancel()
     const reason = { 400: '请检查模型名或缩短对话', 401: '密钥无效', 402: '账户余额不足',

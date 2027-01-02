@@ -9,6 +9,7 @@ import { draw, vectors } from './media.mjs'
 import { ChatError, assertPublicRelay, discoverModels, publicModels, openUserConnections, testConnection } from './connections.mjs'
 import { openWorldStore } from './world-store.mjs'
 import { runGodTurn } from './god-agent.mjs'
+import { runCreatorTurn, executeCreatorProposal } from './creator-agent.mjs'
 import { roster } from './src/characters.js'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
@@ -276,7 +277,123 @@ export async function createEchoServer({
       if (dirClearMatch && post) {
         return json(res, worlds.clearDirectorHistory(signedIn, decodeURIComponent(dirClearMatch[1])))
       }
-      const godMatch = path.match(/^\/api\/worlds\/([^/]+)\/god$/)
+      // ---- Global Creator Agent APIs ----
+      if (path === '/api/agent/history' && get) {
+        return json(res, { messages: worlds.listAgentMessages(signedIn) })
+      }
+      if (path === '/api/agent/clear' && post) {
+        return json(res, worlds.clearAgentHistory(signedIn))
+      }
+      if (path === '/api/agent/upload' && post) {
+        const input = await body(req, 15 * 1024 * 1024)
+        const saved = worlds.saveArt(signedIn, {
+          worldId: typeof input.worldId === 'string' && input.worldId.trim() ? input.worldId.trim() : '__agent__',
+          ownerId: 'agent',
+          prompt: typeof input.name === 'string' ? input.name.slice(0, 120) : '上传图片',
+          size: typeof input.size === 'string' && input.size.trim() ? input.size.trim().slice(0, 24) : 'auto',
+          dataUrl: input.dataUrl,
+        })
+        return json(res, {
+          artId: saved.id,
+          url: saved.image,
+          name: typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 120) : '图片',
+          size: saved.size,
+        }, 201)
+      }
+      if (path === '/api/agent/dismiss' && post) {
+        const input = await body(req, 32 * 1024)
+        const updated = worlds.updateAgentProposalStatus(signedIn, input.messageId, input.proposalId, 'dismissed')
+        return json(res, { ok: true, messages: updated.messages })
+      }
+      if (path === '/api/agent/apply' && post) {
+        const input = await body(req, 64 * 1024)
+        const list = worlds.listAgentMessages(signedIn, 200)
+        const msg = list.find(m => m.id === input.messageId)
+        const proposal = msg?.proposals?.find(p => p.id === input.proposalId)
+        if (!proposal) throw new ChatError('未找到该创建方案。', 404)
+        if (proposal.status === 'applied') throw new ChatError('该方案已经创建过了。', 409)
+        const execRes = executeCreatorProposal({
+          store: worlds,
+          user: signedIn,
+          proposal,
+          builtinRoster: roster,
+          saveCharactersToLibrary: Boolean(input.saveCharactersToLibrary),
+        })
+        const updated = worlds.updateAgentProposalStatus(signedIn, msg.id, proposal.id, 'applied', execRes.result)
+        return json(res, {
+          ok: true,
+          result: execRes.result,
+          template: execRes.template || null,
+          templates: execRes.templates || [],
+          world: execRes.world || null,
+          messages: updated.messages,
+        }, 201)
+      }
+      if (path === '/api/agent/chat' && post) {
+        const activeForUser = userBusy.get(signedIn.userId) || 0
+        if (busy >= 8 || activeForUser >= 4) throw new ChatError('正在生成的回复太多，请稍后重试。', 429)
+        busy++
+        userBusy.set(signedIn.userId, activeForUser + 1)
+        const ctl = new AbortController()
+        res.once('close', () => ctl.abort())
+        const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(120000)])
+        try {
+          const input = await body(req, 2 * 1024 * 1024)
+          const userMessage = typeof input.message === 'string' ? input.message.trim() : ''
+          const attachments = Array.isArray(input.attachments) ? input.attachments.slice(0, 8) : []
+          if (!userMessage && !attachments.length) throw new ChatError('请输入想对 Agent 说的话或上传附件。', 400)
+          const prefs = worlds.getPrefs(signedIn)
+          const store = await connections.forUser(signedIn)
+          const allProviders = store.all()
+          const provider = allProviders.find(p => p.id === (input.provider || prefs.provider))
+            || allProviders.find(p => p.purpose === 'text')
+          if (provider && signedIn.role !== 'owner' && provider.kind === 'relay') {
+            await assertPublicRelay(provider.base)
+          }
+          const visionImages = []
+          for (const att of attachments) {
+            if (att?.kind === 'image' && att.artId && visionImages.length < 4) {
+              const dataUrl = worlds.readArtDataUrl(signedIn, att.artId)
+              if (dataUrl) visionImages.push({ ref: att.ref, name: att.name, dataUrl })
+            }
+          }
+          const history = worlds.listAgentMessages(signedIn, 30)
+          const result = await runCreatorTurn({
+            nickname: prefs.nickname || signedIn.username || '漫游者',
+            customTemplates: worlds.listTemplates(signedIn),
+            builtinRoster: roster,
+            worlds: worlds.listWorldSummaries(signedIn),
+            history,
+            userMessage,
+            attachments,
+            visionImages,
+            discussOnly: Boolean(input.discussOnly),
+            provider,
+            signal,
+            request: godRequest || fetch,
+          })
+          const saved = worlds.appendAgentExchange(signedIn, {
+            userContent: userMessage,
+            userAttachments: attachments,
+            assistantContent: result.reply,
+            proposals: result.proposals,
+          })
+          return json(res, {
+            reply: result.reply,
+            proposals: result.proposals,
+            userMessage: saved.userMessage,
+            assistantMessage: saved.assistantMessage,
+            messages: saved.messages,
+          })
+        } finally {
+          busy--
+          const next = (userBusy.get(signedIn.userId) || 1) - 1
+          if (next <= 0) userBusy.delete(signedIn.userId)
+          else userBusy.set(signedIn.userId, next)
+        }
+      }
+
+      const godMatch = path.match(/^\/api\/worlds\/([^/]+)\/(?:god|agent)$/)
       if (godMatch && post) {
         const worldId = decodeURIComponent(godMatch[1])
         const activeForUser = userBusy.get(signedIn.userId) || 0
@@ -287,9 +404,10 @@ export async function createEchoServer({
         res.once('close', () => ctl.abort())
         const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(90000)])
         try {
-          const input = await body(req, 512 * 1024)
+          const input = await body(req, 2 * 1024 * 1024)
           const userMessage = typeof input.message === 'string' ? input.message.trim() : ''
-          if (!userMessage) throw new ChatError('请输入想对上帝助手说的话。', 400)
+          const attachments = Array.isArray(input.attachments) ? input.attachments.slice(0, 8) : []
+          if (!userMessage && !attachments.length) throw new ChatError('请输入想对 Agent 说的话或上传附件。', 400)
           const world = worlds.getWorld(signedIn, worldId)
           const prefs = worlds.getPrefs(signedIn)
           const store = await connections.forUser(signedIn)
@@ -299,9 +417,18 @@ export async function createEchoServer({
           if (provider && signedIn.role !== 'owner' && provider.kind === 'relay') {
             await assertPublicRelay(provider.base)
           }
+          const visionImages = []
+          for (const att of attachments) {
+            if (att?.kind === 'image' && att.artId && visionImages.length < 4) {
+              const dataUrl = worlds.readArtDataUrl(signedIn, att.artId)
+              if (dataUrl) visionImages.push({ ref: att.ref, name: att.name, dataUrl })
+            }
+          }
           const result = await runGodTurn({
             world,
             userMessage,
+            attachments,
+            visionImages,
             nickname: prefs.nickname || signedIn.username || '玩家',
             discussOnly: Boolean(input.discussOnly),
             provider,
@@ -320,6 +447,7 @@ export async function createEchoServer({
           }
           const latestWorld = worlds.appendDirectorExchange(signedIn, worldId, {
             userContent: userMessage,
+            userAttachments: attachments,
             assistantContent: result.reply,
             sceneId: input.sceneId || world.activeSceneId,
           })

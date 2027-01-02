@@ -302,7 +302,8 @@ export function Conversation({
   const wallpaper = useMemo(() => {
     if (!thread.wallpaper) return
     const pic = art.find(p => p.id === thread.wallpaper)
-    return pic && { '--wall': `url(${pic.image})` }
+    const url = pic ? pic.image : `/api/art/${encodeURIComponent(thread.wallpaper)}/image`
+    return { '--wall': `url(${url})` }
   }, [art, thread.wallpaper])
 
   const settings = () => modal({ kind: 'settings' })
@@ -447,7 +448,7 @@ export function Conversation({
   }
 
   function send(text, retry = false) {
-    if (godBusy) { warn('上帝助手正在调整世界，请稍候…'); return }
+    if (godBusy) { warn('世界 Agent 正在调整世界，请稍候…'); return }
     if (savingPaused || pendingSave || stream.current || invalidGroup || (!retry && !text.trim())) return
     if (!currentModel) { modal({ kind: 'settings' }); return }
     const replace = retry && last?.role === 'assistant'
@@ -1403,7 +1404,7 @@ export function Conversation({
 
   const tools = isUnified ? [
     [Earth, '世界管理', () => openPersistedStudio({ kind: 'worldStudio', tab: 'cast' })],
-    [Sparkles, '上帝旁聊', openGodDrawer],
+    [Sparkles, 'Agent 旁聊', openGodDrawer],
     ...(canUndo ? [[Undo2, '撤回上一轮', handleUndoLastTurn]] : []),
     [WandSparkles, '画场景', () => openPersistedStudio({ kind: 'art', at: messages.length - 1 })],
     [Images, '相册', () => openPersistedStudio({ kind: 'art', initial: 'album', at: messages.length - 1 })],
@@ -1490,8 +1491,8 @@ export function Conversation({
               return next
             })
           }
-        }} title="切换上帝视角旁聊">
-          <Sparkles size={16}/><span>上帝</span>
+        }} title="切换世界 Agent 旁聊">
+          <Sparkles size={16}/><span>Agent</span>
         </button>}
 
         <IconBtn label="聊天外观" className="appearance-trigger" aria-haspopup="dialog" onClick={() => show({ kind: 'appearance' })}>
@@ -1624,13 +1625,13 @@ export function Conversation({
 
     {info && <button type="button" className="backdrop info-toggle" aria-label="收起侧边面板" onClick={() => setInfo(false)}/>}
     <span className="bio-drag-backdrop" aria-hidden="true"/>
-    {!world && <section ref={drawer} role={info ? 'dialog' : undefined} aria-label="世界与上帝面板" aria-modal={info || undefined}
+    {!world && <section ref={drawer} role={info ? 'dialog' : undefined} aria-label="世界与 Agent 面板" aria-modal={info || undefined}
       className={`bio ${info ? 'show' : ''} ${isUnified && drawerTab === 'god' ? 'god-mode' : ''}`} style={style}>
       <IconBtn className="info-toggle" label="关闭面板" onClick={() => setInfo(false)}><X size={19}/></IconBtn>
       {isUnified ? <>
         <div className="bio-tabs" role="tablist">
           <button type="button" role="tab" aria-selected={drawerTab === 'info'} onClick={() => { triggerHaptic('tick'); setDrawerTab('info') }}><Earth size={14}/>世界与人物</button>
-          <button type="button" role="tab" aria-selected={drawerTab === 'god'} onClick={() => { triggerHaptic('tick'); setGodMounted(true); setDrawerTab('god') }}><Sparkles size={14}/>上帝旁聊</button>
+          <button type="button" role="tab" aria-selected={drawerTab === 'god'} onClick={() => { triggerHaptic('tick'); setGodMounted(true); setDrawerTab('god') }}><Sparkles size={14}/>世界 Agent</button>
         </div>
         {(godMounted || drawerTab === 'god') && <DirectorPanel
           world={worldData}
