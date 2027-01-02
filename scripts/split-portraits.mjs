@@ -298,7 +298,7 @@ const force = rawArgs.includes('--force')
 const explicitIds = rawArgs.filter(a => !a.startsWith('-'))
 
 const allFiles = (await readdir(portraitsDir))
-  .filter(n => n.endsWith('.webp') && !/\.(fg|bg)\.webp$/i.test(n))
+  .filter(n => n.endsWith('.webp') && !/\.(fg|bg|thumb)\.webp$/i.test(n))
   .map(n => n.replace(/\.webp$/i, ''))
   .sort()
 
@@ -378,6 +378,7 @@ for (const id of targets) {
   const holeMask = dilateMask(baseHole, w, h, 6)
   const bgRgba = inpaintBackground(rgba, w, h, holeMask)
 
+  const thumbPath = join(portraitsDir, `${id}.thumb.webp`)
   const [fgInfo, bgInfo] = await Promise.all([
     sharp(fgRgba, { raw: { width: w, height: h, channels: 4 } })
       .webp({ quality: 86, alphaQuality: 92, effort: 5 })
@@ -385,6 +386,10 @@ for (const id of targets) {
     sharp(bgRgba, { raw: { width: w, height: h, channels: 4 } })
       .webp({ quality: 82, effort: 5 })
       .toFile(bgPath),
+    sharp(inputPath)
+      .resize({ width: 240, height: 240, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 82, effort: 5 })
+      .toFile(thumbPath),
   ])
 
   const ms = Math.round(performance.now() - t0)

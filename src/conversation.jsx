@@ -1706,7 +1706,7 @@ export function Conversation({
           {members.map(m => <div key={m.id} className="member-row"><Portrait c={m} onReady={portraitLoaded}/><span>{m.name}<small>{m.subtitle}</small></span></div>)}
           <button type="button" onClick={editGroup} disabled={busy}><Pencil/>修改群名和成员</button>
         </> : <>
-          <Portrait c={c}/><h2>{c.name}</h2><p>{c.subtitle}</p><div>{c.tags.map(tag => <span className="tag" key={tag}>{tag}</span>)}</div>
+          <Portrait c={c} full/><h2>{c.name}</h2><p>{c.subtitle}</p><div>{c.tags.map(tag => <span className="tag" key={tag}>{tag}</span>)}</div>
           {c.feature && <p>{c.feature}</p>}
           {script && <div className="role-scenario">
             <h3 className="members-title">和{c.name}一起群聊</h3>

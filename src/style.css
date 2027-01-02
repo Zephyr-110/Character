@@ -118,8 +118,8 @@ main { position:relative; z-index:1; flex:1; min-width:0; height:100%; overflow:
 .user-icon { display:grid; place-items:center; color:#a6efda; background:linear-gradient(145deg,#345751,#293535) }
 .mobile-only { display:none }
 @media(min-width:781px){.sidebar { position:relative; z-index:2 }.collapsed .sidebar { display:none }}
-.browse { --bar-height:90px; height:100%; overflow:hidden auto; overscroll-behavior-x:none; scroll-padding-top:calc(var(--bar-height) + 64px) }
-.container { width:min(100%,1420px); margin:auto; padding:0 clamp(26px,3.5vw,62px) 46px }
+.browse { --bar-height:72px; --gutter:clamp(26px,3.5vw,62px); height:100%; overflow:hidden auto; overscroll-behavior-x:none; scroll-padding-top:calc(var(--bar-height) + 56px) }
+.container { width:min(100%,1420px); margin:auto; padding:0 var(--gutter) 46px }
 .topbar { height:var(--bar-height); gap:15px; position:sticky; top:0; z-index:3; background:#101113ed; backdrop-filter:blur(14px) }
 .topbar h2 { font-size:24px; flex:1; white-space:nowrap }
 .search { height:41px; width:clamp(230px,27vw,360px); border:1px solid #2b2d32; padding:0 12px 0 15px; display:flex; align-items:center; gap:10px; border-radius:24px; background:#1b1c20; color:#989ba4 }
@@ -438,7 +438,7 @@ dialog[open]::backdrop,.backdrop { animation:reveal .2s ease-out }
 .toast { position:absolute; background:#612d35; padding:15px; border-radius:12px; left:50%; bottom:20px; transform:translateX(-50%); z-index:8 }
 @media(max-width:1240px) {
   .sidebar { width:214px; padding:0 13px }
-  .container { padding-inline:30px }
+  .browse { --gutter:30px }
   .grid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:15px }
   .bio { width:248px; padding:20px }
 }
@@ -461,13 +461,13 @@ dialog[open]::backdrop,.backdrop { animation:reveal .2s ease-out }
   .random { width:41px; padding:0 }
   .random span { display:none }
   .topbar h2 { font-size:20px }
-  .container { padding-inline:23px }
+  .browse { --gutter:23px }
   .filters { gap:6px }
   .filters button { padding-inline:12px }
   .hero-copy { padding-left:24px }
 }
 @media(max-width:780px) {
-  .container { padding-inline:20px }
+  .browse { --bar-height:66px; --gutter:20px; min-height:0; flex:1 }
   .sidebar { display:none; position:fixed; top:0; left:0; width:min(280px,85vw); z-index:6; padding:0 17px }
   .menu-open .sidebar { display:flex; animation:drawer-in .28s cubic-bezier(.22,1,.36,1); box-shadow:18px 0 48px rgba(3,5,18,.65) }
   .menu-open.menu-settled .sidebar { animation:none }
@@ -494,7 +494,6 @@ dialog[open]::backdrop,.backdrop { animation:reveal .2s ease-out }
   .bottom-nav button { position:relative; height:var(--nav-h,51px); color:#a7adba; gap:4px; flex-direction:column; font-size:11px; border-radius:13px }
   .bottom-nav [aria-current] { color:var(--mint); font-weight:600 }
   .bottom-nav [aria-current] svg { stroke-width:2.2; filter:drop-shadow(0 0 8px #90f1ce44) }
-  .browse { --bar-height:74px; min-height:0; flex:1 }
   .suggestions { margin-left:44px }
   .suggestions button { min-height:39px }
   .mobile-only { display:inline-flex }
@@ -516,8 +515,7 @@ dialog[open]::backdrop,.backdrop { animation:reveal .2s ease-out }
   .thread time { font-size:11px }
 }
 @media(max-width:600px) {
-  .container { padding-inline:15px }
-  .browse { --bar-height:62px }
+  .browse { --bar-height:58px; --gutter:15px }
   .topbar { gap:6px }
   .topbar .search,.section-title h2 { min-width:0 }
   .topbar:has(.search:focus-within) h2 { display:none }
@@ -585,7 +583,7 @@ dialog[open]::backdrop,.backdrop { animation:reveal .2s ease-out }
   .thread>button:first-child { padding:13px; gap:12px }
 }
 @media(max-width:319px) {
-  .container { padding-inline:10px }
+  .browse { --gutter:10px }
   .filter-strip { margin-inline:-10px }
   .hero .hero-actions { left:10px; gap:4px }
   .hero .slides { right:10px; gap:4px }

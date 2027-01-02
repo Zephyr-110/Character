@@ -40,11 +40,18 @@ export const pages = {
   mine: { short:'我的', label: '我的角色', icon: UsersRound },
 }
 
-export function Portrait({ c, className = '', loading, onReady }) {
+const BUILTIN_THUMB_IDS = new Set(roster.map(r => r.id))
+function portraitSrc(c, full = false) {
+  if (full || !c?.image) return c?.image || ''
+  const m = /^\/portraits\/([a-z0-9_-]+)\.webp$/i.exec(c.image)
+  return m && BUILTIN_THUMB_IDS.has(m[1]) ? `/portraits/${m[1]}.thumb.webp` : c.image
+}
+
+export function Portrait({ c, className = '', loading, onReady, full = false }) {
   if (c.members) return <span className={`cluster ${className}`}>
     {c.members.length ? c.members.slice(0,3).map(m => <Portrait key={m.id} c={m}/>) : <UsersRound size={20}/>}
   </span>
-  return <img className={className} style={{ objectPosition: c.position }} src={c.image} loading={loading} decoding="async" alt="" draggable={false}
+  return <img className={className} style={{ objectPosition: c.position }} src={portraitSrc(c, full)} loading={loading} decoding="async" alt="" draggable={false}
     onLoad={onReady && (e => onReady(c.id, e.currentTarget))} />
 }
 
@@ -239,7 +246,7 @@ const matches = (c, q) => [c.name, c.subtitle, plainMessageText(c.greeting), ...
 
 export function ScenarioCard({ script, startScenario, disabled, order = 0 }) {
   return <button className="scenario-card" data-reveal="" style={breatheVars(script.name, order)} aria-label={`开新局：${script.name}`} disabled={disabled} onClick={() => startScenario(script)}>
-    <span className="scenario-art">{script.cast.map(({ character }) => <Portrait key={character.id} c={character} loading={order < 6 ? 'eager' : 'lazy'}/>)}</span>
+    <span className="scenario-art">{script.cast.map(({ character }) => <Portrait key={character.id} c={character} loading={order < 9 ? 'eager' : 'lazy'}/>)}</span>
     <span className="scenario-title">{script.name}<small>{script.genre}</small></span>
     <span className="scenario-hook">{script.hook}</span>
     <span className="scenario-footer">{script.cast.map(m => m.character.name).join(' · ')}<b>开新局<ArrowUpRight size={15}/></b></span>
@@ -269,12 +276,33 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
   const header = useRef(null)
   const browse = useRef(null)
   const filters = useRef(null)
+  const pinY = useRef(Infinity)
+  const syncSticky = () => {
+    const el = browse.current
+    if (!el) return
+    const top = el.scrollTop
+    el.classList.toggle('scrolled', top > 8)
+    el.classList.toggle('filters-pinned', Number.isFinite(pinY.current) && top >= pinY.current)
+  }
+  const measurePin = () => {
+    const sec = section.current, head = header.current
+    pinY.current = sec && head ? Math.max(0, sec.offsetTop + sec.offsetHeight - head.offsetHeight + 1) : Infinity
+    syncSticky()
+  }
   // Restore before paint. Keep scroll positions out of the render loop.
   useLayoutEffect(() => {
     browse.current.scrollTop = saved.top || 0
-    browse.current.classList.toggle('scrolled', browse.current.scrollTop > 0)
     if (filters.current) filters.current.scrollLeft = saved.left || 0
+    measurePin()
   }, [saved])
+  useEffect(() => {
+    measurePin()
+    const el = browse.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measurePin)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [page, Boolean(query)])
   useLayoutEffect(() => {
     const list = browse.current, bar = filters.current
     return () => views.set(page, { query, tag, order, index, groupTab, top:list.scrollTop, left:bar?.scrollLeft })
@@ -334,7 +362,7 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
   useScrollReveal(browse, `${page}:${tag}:${batch}:${groupTab}:${q}:${visible.length}:${chats.length}:${scripts.length}`)
   // Keep the sky visible until the sticky controls overlap the scrolling cards.
   return <div className="browse-shell"><SceneryLayer scene={browseScene} active={appearance.motion} variant="browse"/><LivePortraitPool containerRef={browse} paused={livePaused}><div className="browse" ref={browse}
-    onScroll={e => e.currentTarget.classList.toggle('scrolled', e.currentTarget.scrollTop > 0)}><div className="container">
+    onScroll={syncSticky}><div className="container">
     <header className="topbar" ref={header}>
       <MenuBtn {...{ toggle, collapsed }}/><h2>{pages[page].label}</h2>
       <label className="search"><Search size={18}/><input ref={queryRef} value={query} onChange={e => search(e.target.value)}
