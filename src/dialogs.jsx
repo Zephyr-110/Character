@@ -27,15 +27,23 @@ export function Dialog({ title, close, children, dirty=false, origin, className=
     if (!closable) return
     const dialog = ref.current
     if (!dialog || dialog.dataset.leaving || !allowDiscard(dialog)) return
-    if (origin) {
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (!reduced) {
       dialog.dataset.leaving = 'true'
-      const exit = dialog.getAnimations().find(a => a.animationName === 'preview-out')
-      if (exit) await exit.finished.catch(() => {})
+      const exit = dialog.getAnimations().find(a =>
+        a.animationName === 'preview-out' || a.animationName === 'panel-out' || a.animationName === 'sheet-down',
+      )
+      if (exit) {
+        await Promise.race([
+          exit.finished.catch(() => {}),
+          new Promise(resolve => setTimeout(resolve, 180)),
+        ])
+      }
       if (!dialog.open || !dialog.isConnected) return
     }
     close()
   }
-  useBackOverlay(closable, dismiss)
+  useBackOverlay(true, () => { if (closable) dismiss() })
   useLayoutEffect(() => {
     const dialog = ref.current
     dialog.showModal()
@@ -115,6 +123,7 @@ export function Editor({ existing, submit, close, remove }) {
   const [c, set] = useState(start)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
   const personaRef = useRef(null)
   const greetingRef = useRef(null)
   useLayoutEffect(() => {
@@ -140,16 +149,25 @@ export function Editor({ existing, submit, close, remove }) {
     return <label>{title}<Tag rows={rows} placeholder={placeholder} required maxLength={max} value={c[name]}
       onChange={e => { const value = e.target.value; set(old => ({ ...old, [name]:value })) }}/></label>
   }
-  function save(e) {
+  async function save(e) {
     e.preventDefault()
+    if (saving || loading) return
     const edited = { ...c, id: c.id || crypto.randomUUID() }
     for (const key of ['name','subtitle','persona','greeting']) {
       edited[key] = c[key].trim()
       if (!edited[key]) return setError('内容不能只有空格。')
     }
-    if (!submit(edited)) setError('浏览器空间不足，请先清理不需要的历史记录。')
+    setSaving(true); setError('')
+    try {
+      const ok = await submit(edited)
+      if (ok === false) setError('保存角色模板失败，请重试。')
+    } catch (err) {
+      setError(err?.message || '保存角色模板失败，请重试。')
+    } finally {
+      setSaving(false)
+    }
   }
-  const dirty = loading || Object.keys(c).some(k=>k==='tags' ? c.tags[0]!==start.tags[0] : c[k]!==start[k])
+  const dirty = loading || saving || Object.keys(c).some(k=>k==='tags' ? c.tags[0]!==start.tags[0] : c[k]!==start[k])
   return <Dialog dirty={dirty} className="editor-dialog" title={existing ? '编辑角色' : '创建角色'} close={close}>
     <form onSubmit={save}>
       <div className="pick-image">
@@ -179,9 +197,9 @@ export function Editor({ existing, submit, close, remove }) {
           onChange={e => { const greeting = e.target.value; set(old => ({ ...old, greeting })) }}/>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="actions sticky-actions">{existing && <button type="button" className="text-btn danger" onClick={()=>{if(allowDiscard()) remove()}}><Trash2 size={16}/>删除角色</button>}
-        <CancelButton close={close}/>
-        <button className="primary" disabled={loading}>{existing ? '保存修改' : '创建并开聊'}</button>
+      <div className="actions sticky-actions">{existing && <button type="button" className="text-btn danger" disabled={saving} onClick={e=>{if(allowDiscard(e.currentTarget.closest('dialog'))) remove()}}><Trash2 size={16}/>删除角色</button>}
+        <CancelButton disabled={saving} close={close}/>
+        <button className="primary" disabled={loading || saving}>{saving ? '保存中…' : existing ? '保存修改' : '创建并开聊'}</button>
       </div>
     </form>
   </Dialog>
@@ -194,6 +212,7 @@ export function GroupEditor({ existing, characters, custom, close, submit }) {
   const [query,setQuery] = useState('')
   const [active,setActive] = useState(null)
   const [error,setError] = useState('')
+  const [saving,setSaving] = useState(false)
   const selected = ids.map(id => characters.find(c => c.id === id)).filter(Boolean)
   const duplicate = new Set(selected.map(c => c.name)).size !== selected.length
   const toggle = id => setIds(ids.includes(id) ? ids.filter(v => v !== id) : [...ids,id])
@@ -202,7 +221,7 @@ export function GroupEditor({ existing, characters, custom, close, submit }) {
   const match = ids.length<6 && query.trim() && (available.find(c=>c.id===active) || available.find(c=>c.name===query.trim()) || available[0])
   const highlighted = useRef(null)
   useEffect(()=>{ highlighted.current?.scrollIntoView({block:'nearest'}) },[match])
-  const dirty = name!==(existing?.name || '') || scene!==(existing?.scene || '') || ids.join()!==(existing?.ids || []).join()
+  const dirty = saving || name!==(existing?.name || '') || scene!==(existing?.scene || '') || ids.join()!==(existing?.ids || []).join()
   function searchKey(e) {
     if (!['Enter','ArrowDown','ArrowUp'].includes(e.key) || e.nativeEvent.isComposing || e.keyCode===229) return
     e.preventDefault()
@@ -211,10 +230,20 @@ export function GroupEditor({ existing, characters, custom, close, submit }) {
     const next = available.indexOf(match) + (e.key==='ArrowDown' ? 1 : -1)
     setActive(available[(next+available.length)%available.length].id)
   }
-  return <Dialog dirty={dirty} title={existing ? '管理群聊' : '创建群聊'} close={close}><form onSubmit={e => {
+  async function handleSubmit(e) {
     e.preventDefault()
-    if (!submit({ name:name.trim() || selected.map(c => c.name).join('、').slice(0,40), scene:scene.trim(), ids })) setError('保存失败，请检查浏览器可用空间。')
-  }}>
+    if (saving) return
+    setSaving(true); setError('')
+    try {
+      const ok = await submit({ name:name.trim() || selected.map(c => c.name).join('、').slice(0,40), scene:scene.trim(), ids })
+      if (ok === false) setError('创建群聊失败，请重试。')
+    } catch (err) {
+      setError(err?.message || '创建群聊失败，请重试。')
+    } finally {
+      setSaving(false)
+    }
+  }
+  return <Dialog dirty={dirty} title={existing ? '管理群聊' : '创建群聊'} close={close}><form onSubmit={handleSubmit}>
     <label>群聊名称<input placeholder="例如：周五深夜茶话会" value={name} maxLength={40} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing)e.preventDefault()}} onChange={e => setName(e.target.value)}/></label>
     <label>群聊场景（可选）<textarea value={scene} rows={2} maxLength={600} onChange={e => setScene(e.target.value)} placeholder="你们在哪里、是什么关系，今天想聊什么？"/></label>
     <div className="member-picker">
@@ -229,8 +258,8 @@ export function GroupEditor({ existing, characters, custom, close, submit }) {
       })}</div>
     </div>
     <p className="tip">默认每人回复一次，可在聊天时用 @ 点名。每个发言角色单独调用一次模型。自定义成员可先在「创建角色」中添加。</p>
-    {(duplicate || error) && <p className="error">{duplicate ? '请避免选择重名角色，方便群友区分彼此。' : error}</p>}
-    <div className="actions"><CancelButton close={close}/><button className="primary" disabled={selected.length < 2 || duplicate}>{existing ? '保存群聊' : '创建并进入'}</button></div>
+    {(duplicate || error) && <p className="error" role="alert">{duplicate ? '请避免选择重名角色，方便群友区分彼此。' : error}</p>}
+    <div className="actions"><CancelButton disabled={saving} close={close}/><button className="primary" disabled={saving || selected.length < 2 || duplicate}>{saving ? '保存中…' : existing ? '保存群聊' : '创建并进入'}</button></div>
   </form></Dialog>
 }
 
@@ -813,6 +842,7 @@ export function ReauthDialog({ user, onUnlocked, onSwitchAccount }) {
   const [error, setError] = useState('')
   const [working, setWorking] = useState(false)
 
+  useBackOverlay(true, () => {})
   useLayoutEffect(() => {
     const dialog = ref.current
     if (!dialog.open) dialog.showModal()
@@ -1022,7 +1052,7 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
             <span>
               <strong className="model-title">{model.name}{roles.map(r => <em key={r} className="role-badge">{r}</em>)}</strong>
               <small>{model.model}</small>
-              <small>{{text:'文本',image:'绘图',vector:'向量'}[model.purpose]} · {model.kind === 'relay' ? `中转 · ${new URL(model.base).host}` : '官方直连'}</small>
+              <small>{{text:'文本',image:'绘图',vector:'向量'}[model.purpose]} · {model.kind === 'relay' ? `中转 · ${(() => { try { return new URL(model.base).host } catch { return model.base || '自定义地址' } })()}` : '官方直连'}</small>
             </span>
             {[provider,prefs.imageProvider,prefs.vectorProvider].includes(model.id) && <Check size={18}/>}
           </button>
@@ -1141,21 +1171,76 @@ export function SettingsDialog({ data, models, currentModel, close, submit, setM
 export function ThreadDialog({thread,characters,close,remove,rename,showThoughts=true}) {
   const [title,setTitle] = useState(thread?.title || '')
   const [count,setCount] = useState(null)
+  const [saving,setSaving] = useState(false)
+  const [error,setError] = useState('')
+  const hasWorldStats = typeof thread?.messageCount === 'number'
   useEffect(()=>{
-    if (rename || !thread) return
+    if (rename || !thread || hasWorldStats) return
     albumCount(thread.id).then(setCount,()=>setCount('?'))
-  },[thread?.id,!!rename])
+  },[thread?.id,!!rename,hasWorldStats])
   if (!thread) return null
   const c=chatProfile(thread,characters)
-  return <Dialog title={rename?'重命名对话':'删除对话？'} dirty={title!==(thread.title || '')} close={close}>
+
+  async function handleRename(e) {
+    e.preventDefault()
+    if (saving || !title.trim()) return
+    setSaving(true); setError('')
+    try {
+      await rename(title.trim())
+    } catch (err) {
+      setError(err?.message || '重命名失败，请重试。')
+      setSaving(false)
+    }
+  }
+
+  async function handleRemove() {
+    if (saving) return
+    setSaving(true); setError('')
+    try {
+      await remove()
+    } catch (err) {
+      setError(err?.message || '删除失败，请重试。')
+      setSaving(false)
+    }
+  }
+
+  return <Dialog title={rename?'重命名对话':'删除对话？'} dirty={saving || (Boolean(rename) && title!==(thread.title || ''))} close={close}>
     <div className="thread-summary"><Portrait c={c}/><div><b>{thread.title || c.name}</b>
       <small>{thread.title && c.name+' · '}{new Date(thread.time).toLocaleString('zh-CN')}</small>
       <p>{preview(thread, { includeThoughts: showThoughts })}</p></div></div>
-    {rename ? <form onSubmit={e=>{e.preventDefault();rename(title.trim())}}>
-      <label>对话标题<input value={title} maxLength={36} placeholder={c.name} onChange={e=>setTitle(e.target.value)}/></label>
-      <div className="actions"><CancelButton close={close}/><button className="primary">保存标题</button></div>
-    </form> : <><p className="tip">将永久删除这段对话的 {thread.messages.length} 条消息和 {count ?? '…'} 张图片，无法撤销。</p>
-      <div className="actions"><button className="secondary" onClick={close}>取消</button><button className="delete" onClick={remove}>确认删除</button></div></>}
+    {error && <p className="error" role="alert">{error}</p>}
+    {rename ? <form onSubmit={handleRename}>
+      <label>对话标题<input value={title} maxLength={36} placeholder={c.name} disabled={saving} onChange={e=>setTitle(e.target.value)}/></label>
+      <div className="actions"><CancelButton disabled={saving} close={close}/><button className="primary" disabled={saving || !title.trim()}>{saving ? '保存中…' : '保存标题'}</button></div>
+    </form> : <>
+      <p className="tip">{hasWorldStats
+        ? `将永久删除该世界的 ${thread.sceneCount || 1} 个场景、${thread.messageCount} 条消息及相关人物、记忆与相册图片，无法撤销。`
+        : `将永久删除这段对话的 ${thread.messages.length} 条消息和 ${count ?? '…'} 张图片，无法撤销。`}</p>
+      <div className="actions"><button type="button" className="secondary" disabled={saving} onClick={close}>取消</button><button type="button" className="delete" disabled={saving} onClick={handleRemove}>{saving ? '删除中…' : '确认删除'}</button></div>
+    </>}
+  </Dialog>
+}
+
+export function DeleteRoleDialog({ close, remove }) {
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  async function confirm() {
+    if (saving) return
+    setSaving(true); setError('')
+    try {
+      await remove()
+    } catch (err) {
+      setError(err?.message || '删除角色失败，请重试。')
+      setSaving(false)
+    }
+  }
+  return <Dialog title="删除角色模板？" dirty={saving} close={close}>
+    <p className="tip">将永久删除这个自建角色模板。已创建的世界里已导入的人物和剧情不会受影响。</p>
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="actions">
+      <button type="button" className="secondary" disabled={saving} onClick={close}>取消</button>
+      <button type="button" className="delete" disabled={saving} onClick={confirm}>{saving ? '删除中…' : '确认删除'}</button>
+    </div>
   </Dialog>
 }
 

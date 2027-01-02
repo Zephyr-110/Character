@@ -5,6 +5,7 @@ import { narrator } from '../story'
 import { copyMessageText, hasSemanticMarkers, speechMessageText, visibleMessageParts } from './message-format.js'
 import { highlightSegments } from './conversation-utils.js'
 import { splitMultiBubbles, stripControlBlock } from '../../epistemic.mjs'
+import { triggerHaptic } from '../native-bridge.js'
 
 export const Message = memo(function Message({
   index, text, user, c, speaker, voices, hit, interrupted, pending, fromStream = false,
@@ -14,6 +15,35 @@ export const Message = memo(function Message({
 }) {
   const [more, setMore] = useState(false)
   const row = useRef(null)
+  const pressRef = useRef({ timer: 0, x: 0, y: 0 })
+
+  const clearLongPress = () => {
+    if (pressRef.current.timer) {
+      clearTimeout(pressRef.current.timer)
+      pressRef.current.timer = 0
+    }
+  }
+  useEffect(() => clearLongPress, [])
+
+  function onBubblePointerDown(e) {
+    if (pending || e.pointerType === 'mouse' || !e.isPrimary) return
+    clearLongPress()
+    pressRef.current.x = e.clientX
+    pressRef.current.y = e.clientY
+    pressRef.current.timer = setTimeout(() => {
+      pressRef.current.timer = 0
+      if (window.getSelection?.()?.toString()) return
+      triggerHaptic('menu')
+      setMore(open => !open)
+    }, 380)
+  }
+
+  function onBubblePointerMove(e) {
+    if (!pressRef.current.timer) return
+    if (Math.hypot(e.clientX - pressRef.current.x, e.clientY - pressRef.current.y) > 8) {
+      clearLongPress()
+    }
+  }
 
   useEffect(() => {
     if (!more) return
@@ -75,6 +105,7 @@ export const Message = memo(function Message({
     }
     try {
       await navigator.clipboard.writeText(output)
+      triggerHaptic('success')
       setCopiedKind(format)
       setTimeout(() => setCopiedKind(cur => cur === format ? '' : cur), 1600)
     } catch {
@@ -120,16 +151,16 @@ export const Message = memo(function Message({
     <div className="content">
       <div className={`speaker${speaker ? '' : ' novel-only'}`}>{user ? '我' : speaker || c?.name || '角色'}</div>
       {!pending && <IconBtn label="消息操作" className="read-actions" aria-expanded={more}
-        onClick={() => setMore(open => !open)}><Ellipsis size={18}/></IconBtn>}
+        onClick={() => { triggerHaptic('tick'); setMore(open => !open) }}><Ellipsis size={18}/></IconBtn>}
       {!hasVisibleContent ? (
-        <div className="bubble">
+        <div className="bubble" onPointerDown={onBubblePointerDown} onPointerMove={onBubblePointerMove} onPointerUp={clearLongPress} onPointerCancel={clearLongPress} onPointerLeave={clearLongPress}>
           {pending ? <div className="typing" aria-label="正在回复"><i/><i/><i/></div>
             : cleanedText ? <span className="message-thought-hidden">（心声已隐藏）</span> : null}
         </div>
       ) : bubbleParts.filter(p => p.length > 0).length <= 1 ? (
-        <div className="bubble">{renderBubbleBody(bubbleParts.find(p => p.length > 0) || [], true)}</div>
+        <div className="bubble" onPointerDown={onBubblePointerDown} onPointerMove={onBubblePointerMove} onPointerUp={clearLongPress} onPointerCancel={clearLongPress} onPointerLeave={clearLongPress}>{renderBubbleBody(bubbleParts.find(p => p.length > 0) || [], true)}</div>
       ) : (
-        <div className="bubble-stack">
+        <div className="bubble-stack" onPointerDown={onBubblePointerDown} onPointerMove={onBubblePointerMove} onPointerUp={clearLongPress} onPointerCancel={clearLongPress} onPointerLeave={clearLongPress}>
           {bubbleParts.filter(p => p.length > 0).map((parts, idx, arr) => (
             <div className="bubble" key={idx}>{renderBubbleBody(parts, idx === arr.length - 1)}</div>
           ))}

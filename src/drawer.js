@@ -9,14 +9,20 @@ export function useDrawer(open, breakpoint, close) {
   useLayoutEffect(() => {
     if (!open) return
     const media = matchMedia(breakpoint)
-    const el = panel.current, origin = document.activeElement, blocked = []
-    for (let node=el;node && !node.classList.contains('app');node=node.parentElement) {
+    if (!media.matches) {
+      dismiss.current()
+      return
+    }
+    const el = panel.current
+    if (!el) return
+    const origin = document.activeElement, blocked = []
+    for (let node=el;node && node.parentElement && !node.classList.contains('app');node=node.parentElement) {
       for (const other of node.parentElement.children) {
         if (node===other || other.inert || other.matches('.backdrop,dialog')) continue
         blocked.push(other); other.inert=true
       }
     }
-    const items=()=>[...el.querySelectorAll('button:enabled,a[href]')].filter(b=>b.getClientRects().length)
+    const items=()=>[...el.querySelectorAll('button:enabled,a[href],input:enabled,textarea:enabled,select:enabled')].filter(b=>b.getClientRects().length)
     const keys=e=>{
       if (e.isComposing || document.querySelector('dialog[open]')) return
       if (e.key==='Escape') { e.preventDefault(); dismiss.current(); return }

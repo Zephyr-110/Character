@@ -4,7 +4,7 @@ import { roster } from './characters'
 import { newScenario } from './scenarios'
 import { configureStorage } from './storage'
 import { Sidebar, MobileNav, Discover, tabIndexOf } from './discover'
-import { Dialog, RolePreview, Editor, SettingsDialog, GroupEditor, ThreadDialog, ReauthDialog, AndroidUpdateDialog } from './dialogs'
+import { Dialog, RolePreview, Editor, SettingsDialog, GroupEditor, ThreadDialog, DeleteRoleDialog, ReauthDialog, AndroidUpdateDialog } from './dialogs'
 import { fetchAndroidLatest, getAndroidVersion, isAndroidApp } from './native-bridge.js'
 import { Conversation } from './conversation'
 import { Worlds } from './worlds'
@@ -66,6 +66,8 @@ function worldToSummary(w) {
     lastMessage: last ? { content: last.content, speaker: last.speaker, createdAt: last.createdAt } : null,
     legacyBranch: w.scenes?.[0]?.legacyBranch || '',
     legacySourceId: w.legacySourceId || '',
+    messageCount: Number(w.messageCount) || 0,
+    sceneCount: Number(w.sceneCount) || 1,
     revision: w.revision,
     createdAt: w.createdAt,
     updatedAt: w.updatedAt || Date.now(),
@@ -255,21 +257,32 @@ function App({ initialSnap, initialModels, user }) {
     return () => { cancelled = true }
   }, [user])
 
-  // Touch press feedback
+  // Touch press feedback (cancels immediately when the finger begins scrolling)
   useEffect(() => {
-    let pressed
+    let pressed = null
+    let startX = 0, startY = 0
     const release = () => { if (pressed) delete pressed.dataset.pressed; pressed = null }
     const down = e => {
       release()
       if (!e.isPrimary || e.pointerType === 'mouse' || e.button !== 0) return
       pressed = e.target.closest('button:enabled:not(.backdrop)')
-      if (pressed) pressed.dataset.pressed = 'true'
+      if (pressed) {
+        startX = e.clientX
+        startY = e.clientY
+        pressed.dataset.pressed = 'true'
+      }
+    }
+    const move = e => {
+      if (!pressed || !e.isPrimary) return
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 8) release()
     }
     const events = ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']
     document.addEventListener('pointerdown', down, true)
+    document.addEventListener('pointermove', move, { capture: true, passive: true })
     events.forEach(type => window.addEventListener(type, release))
     return () => {
       document.removeEventListener('pointerdown', down, true)
+      document.removeEventListener('pointermove', move, true)
       events.forEach(type => window.removeEventListener(type, release))
       release()
     }
@@ -295,7 +308,7 @@ function App({ initialSnap, initialModels, user }) {
     appRef,
     mainRef: main,
     page,
-    enabled: !currentWorldId && !visiting && !dialog && !reauthNeeded,
+    enabled: !currentWorldId && !visiting && !dialog && !reauthNeeded && !androidUpdate,
     mobileOpen: mobile,
     setMobile,
     onSwitchTab: target => go(target),
@@ -515,30 +528,25 @@ function App({ initialSnap, initialModels, user }) {
         persona: c.persona,
         greeting: c.greeting || '',
       }))
-    if (cast.length < 2) return false
-    try {
-      const created = await createServerWorld({
-        name: group.name,
-        genre: '多人世界',
-        premise: group.scene || '',
-        characters: cast,
-        scenes: [{
-          title: group.name,
-          location: group.name,
-          description: group.scene || '',
-          kind: 'dynamic',
-          present: cast.map(c => c.name),
-          messages: [],
-        }],
-      })
-      upsertWorldState(created)
-      close()
-      openWorld(created.id)
-      return true
-    } catch (err) {
-      setToast(err.message || '创建多人世界失败。')
-      return false
-    }
+    if (cast.length < 2) throw new Error('请至少选择两位角色。')
+    const created = await createServerWorld({
+      name: group.name,
+      genre: '多人世界',
+      premise: group.scene || '',
+      characters: cast,
+      scenes: [{
+        title: group.name,
+        location: group.name,
+        description: group.scene || '',
+        kind: 'dynamic',
+        present: cast.map(c => c.name),
+        messages: [],
+      }],
+    })
+    upsertWorldState(created)
+    close()
+    openWorld(created.id)
+    return true
   }
 
   function favorite(id) {
@@ -547,37 +555,30 @@ function App({ initialSnap, initialModels, user }) {
   }
 
   async function editCustomRole(c) {
-    try {
-      const saved = await saveServerTemplate(c)
-      setData(old => ({ ...old, custom: [saved, ...old.custom.filter(item => item.id !== saved.id)] }))
-      if (!dialog?.c) openChat(saved)
-      close()
-      return true
-    } catch (err) {
-      setToast(err.message || '保存角色模板失败。')
-      return false
-    }
+    const saved = await saveServerTemplate(c)
+    setData(old => ({ ...old, custom: [saved, ...old.custom.filter(item => item.id !== saved.id)] }))
+    if (!dialog?.c) openChat(saved)
+    close()
+    return true
   }
 
   async function removeDialogTarget() {
     const id = dialog.id
     if (dialog.kind === 'deleteRole') {
-      try {
-        await deleteServerTemplate(id)
-        setData(old => ({
-          ...old,
-          custom: old.custom.filter(c => c.id !== id),
-          favorites: old.favorites.filter(k => k !== id),
-        }))
-        savePrefs({ favorites: latest.current.favorites.filter(k => k !== id) })
-        go('mine')
-      } catch (err) { setToast(err.message || '删除角色失败。') }
+      await deleteServerTemplate(id)
+      setData(old => ({
+        ...old,
+        custom: old.custom.filter(c => c.id !== id),
+        favorites: old.favorites.filter(k => k !== id),
+      }))
+      savePrefs({ favorites: latest.current.favorites.filter(k => k !== id) })
+      go('mine')
     } else {
-      await handleDeleteWorld(id)
+      await handleDeleteWorld(id, { throwOnError: true })
     }
   }
 
-  async function handleDeleteWorld(worldId) {
+  async function handleDeleteWorld(worldId, { throwOnError = false } = {}) {
     try {
       await deleteServerWorld(worldId)
       setWorldCache(old => { const m = new Map(old); m.delete(worldId); return m })
@@ -588,19 +589,16 @@ function App({ initialSnap, initialModels, user }) {
       if (currentWorldId === worldId) go('worlds')
       else setDialog(null)
     } catch (err) {
+      if (throwOnError) throw err
       setToast(err.message || '删除世界失败。')
     }
   }
 
   async function handleRenameWorld(worldId, title) {
     if (!title) return
-    try {
-      const res = await applyServerWorldOps(worldId, [{ op: 'update_world', data: { name: title } }])
-      upsertWorldState(res.world)
-      close()
-    } catch (err) {
-      setToast(err.message || '重命名世界失败。')
-    }
+    const res = await applyServerWorldOps(worldId, [{ op: 'update_world', data: { name: title } }])
+    upsertWorldState(res.world)
+    close()
   }
 
   async function handleSwitchScene(worldId, sceneId) {
@@ -735,10 +733,7 @@ function App({ initialSnap, initialModels, user }) {
       thread={data.threads.find(t => t.id === dialog.id)} characters={characters} close={close} remove={removeDialogTarget}
       showThoughts={readingSettings(data.reading).showThoughts}
       rename={dialog.kind === 'rename' ? title => handleRenameWorld(dialog.id, title) : null}/>}
-    {deletingRole && <Dialog title="删除角色模板？" close={close}>
-      <p className="tip">将永久删除这个自建角色模板。已创建的世界里已导入的人物和剧情不会受影响。</p>
-      <div className="actions"><button className="secondary" onClick={close}>取消</button><button className="delete" onClick={removeDialogTarget}>确认删除</button></div>
-    </Dialog>}
+    {deletingRole && <DeleteRoleDialog close={close} remove={removeDialogTarget}/>}
     {androidUpdate && <AndroidUpdateDialog update={androidUpdate.update} localVersion={androidUpdate.localVersion} close={() => setAndroidUpdate(null)}/>}
   </div>
 }

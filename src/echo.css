@@ -181,13 +181,19 @@ dialog {
 }
 dialog.preview-dialog[open] { animation:preview-in .36s cubic-bezier(.22,1.08,.36,1) }
 dialog.preview-dialog[open][data-leaving] { animation:preview-out .16s ease-in forwards; pointer-events:none }
-dialog[data-leaving]::backdrop { animation:dim-out .16s ease-out forwards }
+dialog[open][data-leaving]:not(.preview-dialog) { animation:panel-out .13s cubic-bezier(.4,0,1,1) forwards; pointer-events:none }
+dialog[data-leaving]::backdrop { animation:dim-out .15s ease-out forwards }
 @keyframes preview-in {
   from { opacity:0; transform:scale(.9) translateY(10px) }
   to { opacity:1; transform:none }
 }
 @keyframes preview-out { to { opacity:0; transform:scale(.93) } }
+@keyframes panel-out { to { opacity:0; transform:translateY(10px) scale(.97) } }
+@keyframes sheet-down { to { opacity:.2; transform:translateY(44px) } }
 @keyframes dim-out { to { opacity:0 } }
+@media(max-width:600px) {
+  dialog[open][data-leaving]:not(.preview-dialog) { animation:sheet-down .15s cubic-bezier(.4,0,1,1) forwards }
+}
 .dialog-panel .actions { background:var(--panel); box-shadow:0 -10px 16px -10px #141522 }
 .dialog-panel :is(input,textarea,select),.studio-tabs,.pref-section { background:#131521; border-color:#ffffff1f }
 .dialog-head h2 { font-weight:700; display:flex; align-items:center; gap:8px }
@@ -237,7 +243,10 @@ dialog[data-leaving]::backdrop { animation:dim-out .16s ease-out forwards }
 .suggestions button { background:#1b1e2c; border-color:var(--tint-line); color:#e2e5f0; padding:8px 14px; min-height:39px; border-radius:14px; animation:arrival .28s var(--ease-out) backwards }
 .suggestions button:nth-child(3) { animation-delay:40ms }
 .suggestions button:nth-child(4) { animation-delay:80ms }
-.chat-main .jump-latest { z-index:2; backdrop-filter:blur(12px); color:var(--mint); background:#242739f5; border-color:var(--tint-line); box-shadow:0 6px 22px #08081950 }
+.chat-main .jump-latest { z-index:2; backdrop-filter:blur(12px); color:var(--mint); background:#242739f5; border-color:var(--tint-line); box-shadow:0 6px 22px #08081950; animation:jump-pop .24s var(--bounce) }
+@keyframes jump-pop { from { opacity:0; transform:translateY(10px) scale(.84) } }
+.message-buttons .copied { color:var(--mint) !important; background:var(--tint-wash) !important; animation:check-pop .26s var(--bounce) }
+@keyframes check-pop { 0% { transform:scale(.82) } 55% { transform:scale(1.14) } 100% { transform:none } }
 .composer .inspire { flex:none; height:36px; color:var(--mint); border-radius:15px; background:var(--tint-wash); padding:0 10px; font-size:13px; gap:4px; animation:rise .2s var(--ease-out) }
 .chat-main:not(.novel) .message.pending:not(.from-me) .bubble {
   box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--mint) 30%,#ffffff14),0 6px 22px #080b2333;

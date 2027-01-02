@@ -4,6 +4,7 @@ import { ArrowDown, ChevronDown, CircleHelp, CornerDownLeft, Pencil, Plus, SendH
 import { IconBtn, Portrait } from '../discover'
 import { recipients, retarget } from '../interactions'
 import { insertMention, mentionAt } from '../mentions'
+import { triggerHaptic } from '../native-bridge.js'
 
 // Keep scroll feedback local: reading earlier messages never re-renders the history.
 // While streaming (`busy`), content growth alone never disengages auto-follow;
@@ -86,6 +87,7 @@ export function Composer({
     : blocked ? '请确认发言人' : '发送：' + plan.label
 
   function jump() {
+    triggerHaptic('tick')
     const el = scroller.current
     follow.current = true
     const smooth = !busy && !matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -115,12 +117,14 @@ export function Composer({
 
   function submit(text) {
     if (blocked || !send(text)) return
+    triggerHaptic('send')
     if (text === draft) write('')
     if (matchMedia('(pointer: fine)').matches) input.current.focus({ preventScroll: true })
   }
 
   function suggest(text) {
     // Suggestions never incur a request, even after connecting the first model.
+    triggerHaptic('tick')
     write(text)
     input.current.focus({ preventScroll: true })
   }
@@ -189,7 +193,7 @@ export function Composer({
         }}
         disabled={!!invalidGroup} placeholder={away && showSuggestions ? '说点什么…' : members ? '发消息，@ 点名…' : `给${c.name}发消息…`} onKeyDown={onKey}/>
       {away && showSuggestions && <button type="button" className="inspire" aria-label="查看接话建议" onClick={jump}><Sparkles size={14}/>接话 {suggestions.length}</button>}
-      {busy ? <IconBtn label="停止生成" className="send stop" onClick={() => stream.current?.abort()}><Square fill="currentColor" size={15}/></IconBtn> :
+      {busy ? <IconBtn label="停止生成" className="send stop" onClick={() => { triggerHaptic('warning'); stream.current?.abort() }}><Square fill="currentColor" size={15}/></IconBtn> :
         menu ? <IconBtn className="send" label="插入角色名" onMouseDown={e => e.preventDefault()} onClick={() => pick(menu.matches[menu.index])}><CornerDownLeft size={19}/></IconBtn> :
         <button className="send" aria-label="发送" disabled={!draft.trim() || blocked} onMouseDown={e => e.preventDefault()}><SendHorizontal size={20}/></button>}
     </form>

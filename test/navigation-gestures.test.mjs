@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeRoute, planNavigation, routeKind } from '../src/back-stack.js'
-import { classifyHorizontalGesture, shouldCommitSidebar, shouldCommitTab, sidebarSnapDuration } from '../src/gestures.js'
+import { classifyChatGesture, classifyHorizontalGesture, shouldCommitSidebar, shouldCommitTab, sidebarSnapDuration } from '../src/gestures.js'
 
 test('back stack keeps tab switching flat and pops cleanly back to home', () => {
   assert.equal(normalizeRoute('#home'), '')
@@ -79,4 +79,19 @@ test('mobile gestures: home right-swipe opens sidebar; interior swipes switch ta
   assert.equal(sidebarSnapDuration(0, false), 0)
   assert.ok(sidebarSnapDuration(0.8, true) < sidebarSnapDuration(0.2, true))
   assert.ok(sidebarSnapDuration(0.2, false) < sidebarSnapDuration(0.8, false))
+})
+
+test('chat room gestures: dismiss right drawer, pull drawer from right edge, and edge-back from left edge', () => {
+  // Right drawer open: swipe right dismisses, swipe left ignored
+  assert.deepEqual(classifyChatGesture({ startX: 180, dx: 40, width: 390, drawerOpen: true, canOpenDrawer: true, canBack: true }), { kind: 'close-drawer' })
+  assert.deepEqual(classifyChatGesture({ startX: 180, dx: -40, width: 390, drawerOpen: true, canOpenDrawer: true, canBack: true }), { kind: 'none' })
+
+  // Right drawer closed: swipe left from right edge opens drawer; interior swipe ignored
+  assert.deepEqual(classifyChatGesture({ startX: 372, dx: -36, width: 390, drawerOpen: false, canOpenDrawer: true, canBack: true }), { kind: 'open-drawer' })
+  assert.deepEqual(classifyChatGesture({ startX: 200, dx: -36, width: 390, drawerOpen: false, canOpenDrawer: true, canBack: true }), { kind: 'none' })
+  assert.deepEqual(classifyChatGesture({ startX: 372, dx: -36, width: 390, drawerOpen: false, canOpenDrawer: false, canBack: true }), { kind: 'none' })
+
+  // Left edge right-swipe triggers edge-back; interior swipe ignored
+  assert.deepEqual(classifyChatGesture({ startX: 14, dx: 42, width: 390, drawerOpen: false, canOpenDrawer: true, canBack: true }), { kind: 'edge-back' })
+  assert.deepEqual(classifyChatGesture({ startX: 120, dx: 42, width: 390, drawerOpen: false, canOpenDrawer: true, canBack: true }), { kind: 'none' })
 })

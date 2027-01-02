@@ -284,7 +284,11 @@ export function WorldClockDialog({ world, scene, onApplied, close }) {
     }
   }
 
-  return <Dialog title="世界时钟" close={close}>
+  const dirty = busy
+    || formatClock(clock) !== formatClock(world.clock)
+    || autoAdvance !== (scene?.settings?.autoAdvance ?? true)
+
+  return <Dialog title="世界时钟" dirty={dirty} close={close}>
     <div className="world-form">
       <div className="clock-hero">
         <Clock3 size={20}/>
@@ -318,7 +322,7 @@ export function WorldClockDialog({ world, scene, onApplied, close }) {
       </label>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
-        <CancelButton close={close}/>
+        <CancelButton disabled={busy} close={close}/>
         <button type="button" className="primary" disabled={busy} onClick={() => save()}>{busy ? '保存中…' : '保存时间'}</button>
       </div>
     </div>
@@ -372,7 +376,12 @@ export function ConfigMenuDialog({ world, scene, onApplied, close }) {
     }
   }
 
-  return <Dialog title="运行与扮演配置" close={close} className="world-modal">
+  const dirty = busy
+    || JSON.stringify(sceneCfg) !== JSON.stringify(scene.settings)
+    || tempDir !== (scene.tempDirection || '')
+    || (Boolean(activeChar) && JSON.stringify(charCfg) !== JSON.stringify(activeChar.config || {}))
+
+  return <Dialog title="运行与扮演配置" dirty={dirty} close={close} className="world-modal">
     <div className="studio-tabs">
       <button type="button" aria-pressed={tab === 'scene'} onClick={() => setTab('scene')}><MapPin size={15}/>场景配置</button>
       <button type="button" aria-pressed={tab === 'character'} onClick={() => setTab('character')}><SlidersHorizontal size={15}/>人物配置</button>
@@ -471,7 +480,7 @@ export function ConfigMenuDialog({ world, scene, onApplied, close }) {
 
     {error && <p className="error" role="alert">{error}</p>}
     <div className="actions">
-      <CancelButton close={close}/>
+      <CancelButton disabled={busy} close={close}/>
       <button type="button" className="primary" disabled={busy} onClick={save}>{busy ? '保存中…' : '保存配置'}</button>
     </div>
   </Dialog>
@@ -564,7 +573,26 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
   const unarchivedTurns = useMemo(() => splitTurns(msgs, scene.summaryThrough || 0).filter(t => t.completed).length, [msgs, scene.summaryThrough])
   const canCompress = Boolean(worldCompressionRange(scene, msgs, data, { manual: true }))
 
-  return <Dialog title={`世界管理 · ${world.name}`} close={close} className="world-modal world-studio">
+  const dirty = Boolean(
+    busy
+    || editingChar
+    || memContent.trim()
+    || relLabel.trim()
+    || relAtt.trim()
+    || newSceneTitle.trim()
+    || newSceneDesc.trim()
+    || wName !== world.name
+    || wGenre !== (world.genre || '自由世界')
+    || wPremise !== (world.premise || '')
+    || wRules !== (world.rules || '')
+    || wDir !== (world.directorNotes || '')
+    || pp.identity !== (world.playerProfile?.identity || '')
+    || pp.appearance !== (world.playerProfile?.appearance || '')
+    || pp.background !== (world.playerProfile?.background || '')
+    || pp.abilities !== (world.playerProfile?.abilities || ''),
+  )
+
+  return <Dialog title={`世界管理 · ${world.name}`} dirty={dirty} close={close} className="world-modal world-studio">
     <div className="studio-tabs">
       {[
         ['cast', UsersRound, `人物志 (${world.characters.length})`],
@@ -631,11 +659,11 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
         <div className="actions">
           <button type="button" className="secondary" onClick={() => setEditingChar(null)}>取消</button>
           <button type="button" className="primary" disabled={!!busy || !editingChar.name.trim()} onClick={async () => {
-            await runOps('保存人物…', [{
+            const updated = await runOps('保存人物…', [{
               op: 'upsert_character',
               data: { ...editingChar, addToSceneId: editingChar.id ? undefined : scene.id },
             }])
-            setEditingChar(null)
+            if (updated) setEditingChar(null)
           }}>保存人物</button>
         </div>
       </div>}
@@ -710,7 +738,7 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
         </div>
         <div className="inline-actions">
           <button type="button" className="primary" disabled={!!busy || !memContent.trim()} onClick={async () => {
-            await runOps('添加记忆…', [{
+            const updated = await runOps('添加记忆…', [{
               op: 'upsert_memory',
               data: {
                 scope: memScope,
@@ -720,7 +748,7 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
                 locked: memLocked,
               },
             }])
-            setMemContent('')
+            if (updated) setMemContent('')
           }}><Plus size={15}/>写入记忆</button>
         </div>
       </div>
@@ -773,8 +801,8 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
         </div>
         <label>当前态度与状态<input maxLength={200} placeholder="例如：嘴硬心软，最近觉得对方总熬夜" value={relAtt} onChange={e => setRelAtt(e.target.value)}/></label>
         <button type="button" className="primary" disabled={!!busy || relFrom === relTo} onClick={async () => {
-          await runOps('保存关系…', [{ op: 'upsert_relation', data: { fromId: relFrom, toId: relTo, label: relLabel, attitude: relAtt, affinity: relAff } }])
-          setRelLabel(''); setRelAtt('')
+          const updated = await runOps('保存关系…', [{ op: 'upsert_relation', data: { fromId: relFrom, toId: relTo, label: relLabel, attitude: relAtt, affinity: relAff } }])
+          if (updated) { setRelLabel(''); setRelAtt('') }
         }}><Plus size={15}/>新增 / 更新关系</button>
       </div>
 
@@ -868,6 +896,6 @@ export function WorldStudioDialog({ world, scene, data, characters: libraryChars
       </div>
     </div>}
 
-    <div className="actions"><button type="button" className="secondary" onClick={close}>关闭</button></div>
+    <div className="actions"><CancelButton disabled={!!busy} close={close}>关闭</CancelButton></div>
   </Dialog>
 }

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Dialog } from './dialogs'
 import { useDrawer } from './drawer'
 import { useBackOverlay } from './back-stack.js'
+import { useChatGestures } from './gestures.js'
+import { triggerHaptic } from './native-bridge.js'
 import { recipients, withAnswer, previousAnswer, messageHits } from './interactions'
 import { Appearance } from './appearance'
 import { readingSettings, readingStyle, samplePortrait, visibleScenery } from './reading.js'
@@ -220,9 +222,20 @@ export function Conversation({
   const [conflictNotice, setConflictNotice] = useState(false)
   const [info, setInfo] = useState(false)
   const [drawerTab, setDrawerTab] = useState('info') // 'info' | 'god'
+  const [godMounted, setGodMounted] = useState(false)
+  const [godBusy, setGodBusy] = useState(false)
   const [target, setTarget] = useState(drafts.get(thread.id)?.target || '')
+  const roomRef = useRef(null)
   const drawer = useDrawer(info, '(max-width:1080px)', () => setInfo(false))
   useBackOverlay(info, () => setInfo(false))
+  useChatGestures({
+    roomRef,
+    drawerRef: drawer,
+    drawerOpen: info,
+    setDrawerOpen: setInfo,
+    canOpenDrawer: !world && !immersive,
+    onBack: back,
+  })
   const [studio, show] = useState(null)
   const [art, setArt] = useState([])
   const [immersive, immerse] = useState(false)
@@ -434,6 +447,7 @@ export function Conversation({
   }
 
   function send(text, retry = false) {
+    if (godBusy) { warn('上帝助手正在调整世界，请稍候…'); return }
     if (savingPaused || pendingSave || stream.current || invalidGroup || (!retry && !text.trim())) return
     if (!currentModel) { modal({ kind: 'settings' }); return }
     const replace = retry && last?.role === 'assistant'
@@ -1365,8 +1379,10 @@ export function Conversation({
   }
 
   function openGodDrawer() {
+    triggerHaptic('tick')
+    setGodMounted(true)
     setDrawerTab('god')
-    setInfo(true)
+    if (matchMedia('(max-width: 1080px)').matches) setInfo(true)
   }
 
   const retryRef = useRef(retryLast)
@@ -1393,21 +1409,21 @@ export function Conversation({
     [Images, '相册', () => openPersistedStudio({ kind: 'art', initial: 'album', at: messages.length - 1 })],
     [BookOpen, '旁白', () => runUnified(messages, [narrator], false, false, null)],
     ...(group ? [[Play, '续聊一轮', () => runUnified(messages, continuation.queue, false, continuation.choose, null)]] : []),
-    [Scan, immersive ? '退出沉浸' : '沉浸', () => immerse(v => !v)],
+    [Scan, immersive ? '退出沉浸' : '沉浸', () => { if (!immersive) setInfo(false); immerse(v => !v) }],
   ] : [
     [Brain, '故事手册', () => show({ kind: 'journal' })],
     [WandSparkles, '画场景', () => show({ kind: 'art', at: messages.length - 1 })],
     [Images, '相册', () => show({ kind: 'art', initial: 'album', at: messages.length - 1 })],
     [BookOpen, '旁白', () => runLegacy(messages, [narrator])],
     ...(group ? [[Play, '续聊一轮', () => runLegacy(messages, continuation.queue, false, continuation.choose)]] : []),
-    [Scan, immersive ? '退出沉浸' : '沉浸', () => immerse(v => !v)],
+    [Scan, immersive ? '退出沉浸' : '沉浸', () => { if (!immersive) setInfo(false); immerse(v => !v) }],
   ]
 
   const toolButtons = tools.map(([Icon, title, action]) => <button key={title} type="button" onClick={() => {
     if (studio?.kind === 'tools') show(null)
     action()
   }} aria-label={title} title={title === '续聊一轮' ? '不发送草稿 · ' + continuation.label : undefined}
-    disabled={busy || (title === '续聊一轮' && continuation.missing) || (['旁白', '续聊一轮', '撤回上一轮'].includes(title) && (savingPaused || Boolean(pendingSave) || !messages.length || !!invalidGroup))}>
+    disabled={busy || (title === '续聊一轮' && continuation.missing) || (['旁白', '续聊一轮', '撤回上一轮'].includes(title) && (godBusy || savingPaused || Boolean(pendingSave) || !messages.length || !!invalidGroup))}>
     <Icon size={15}/>{title}{title === '续聊一轮' && <small>{continuation.missing ? '请重新选人' : continuation.label}</small>}
   </button>)
 
@@ -1431,7 +1447,15 @@ export function Conversation({
     }
   }
 
-  return <div className={`room ${immersive ? 'immersive' : ''}`} aria-busy={busy}>
+  function dismissKeyboardOnTap(e) {
+    if (!input.current || document.activeElement !== input.current) return
+    if (window.getSelection?.()?.toString()) return
+    if (e.target.closest('button, a, input, textarea, select, label, [role="button"]')) return
+    input.current.blur()
+  }
+
+  return <div ref={roomRef} className={`room ${immersive ? 'immersive' : ''}`} aria-busy={busy || godBusy}>
+    <span className="edge-back-pill" aria-hidden="true"><ArrowLeft size={18}/></span>
     <div className={`chat-main ${reading.layout === 'novel' ? 'novel' : ''} ${wallpaper ? 'has-art' : ''}`}
       data-scenery={activeScenery} style={{ ...style, ...wallpaper }}>
       <SceneryLayer scene={activeScenery} active={reading.motion} variant="chat"/>
@@ -1454,12 +1478,17 @@ export function Conversation({
         {isUnified && <IconBtn label="人物与场景配置" onClick={() => openPersistedStudio({ kind: 'config' })}><SlidersHorizontal size={18}/></IconBtn>}
 
         {isUnified && <button type="button" className={`god-head-btn ${drawerTab === 'god' ? 'active' : ''}`} onClick={() => {
+          triggerHaptic('tick')
           const isSmall = matchMedia('(max-width: 1080px)').matches
           if (isSmall) {
             if (info && drawerTab === 'god') setInfo(false)
-            else { setDrawerTab('god'); setInfo(true) }
+            else { setGodMounted(true); setDrawerTab('god'); setInfo(true) }
           } else {
-            setDrawerTab(cur => cur === 'god' ? 'info' : 'god')
+            setDrawerTab(cur => {
+              const next = cur === 'god' ? 'info' : 'god'
+              if (next === 'god') setGodMounted(true)
+              return next
+            })
           }
         }} title="切换上帝视角旁聊">
           <Sparkles size={16}/><span>上帝</span>
@@ -1485,7 +1514,7 @@ export function Conversation({
         <IconBtn label="结束查找" onClick={clearSearch}><X size={17}/></IconBtn>
       </div>}
 
-      <div className="messages" ref={scroller}>
+      <div className="messages" ref={scroller} onClick={dismissKeyboardOnTap}>
         <div className="message-wrap">
           {group ? <div className="scene">
             <div><BookOpen size={15}/>{thread.branch || activeScene?.location || '多人场景'}<span>{c.subtitle}</span></div>
@@ -1563,10 +1592,10 @@ export function Conversation({
           <div className="studio-tools">{toolButtons}</div>}
         {group && (invalidGroup ? <button type="button" className="error-box" onClick={editGroup}>请补齐至少两位不同名字的角色 · 管理群聊</button> :
           <div className="targets" aria-label="指定本轮发言角色">
-            <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'smart'} onClick={() => { setTarget(''); setSpeechOverride('smart') }} disabled={busy}><Sparkles size={14}/>智能</button>
-            {isUnified && <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'ensemble'} onClick={() => { setTarget(''); setSpeechOverride('ensemble') }} disabled={busy} title="无秘密冲突时 1 次调用生成多人互动"><Zap size={14}/>同屏</button>}
-            <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'all'} onClick={() => { setTarget(''); setSpeechOverride('all') }} disabled={busy}>全员</button>
-            {members.map(m => <button key={m.id} type="button" aria-label={`@${m.name}`} aria-pressed={selected === m.id} onClick={() => { setSpeechOverride('all'); setTarget(m.id === selected ? '' : m.id); input.current.focus() }} disabled={busy}><Portrait c={m}/><span className="target-name"><span>@</span>{m.name}</span></button>)}
+            <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'smart'} onClick={() => { triggerHaptic('tick'); setTarget(''); setSpeechOverride('smart') }} disabled={busy}><Sparkles size={14}/>智能</button>
+            {isUnified && <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'ensemble'} onClick={() => { triggerHaptic('tick'); setTarget(''); setSpeechOverride('ensemble') }} disabled={busy} title="无秘密冲突时 1 次调用生成多人互动"><Zap size={14}/>同屏</button>}
+            <button type="button" aria-pressed={!selected && effectiveSpeechMode === 'all'} onClick={() => { triggerHaptic('tick'); setTarget(''); setSpeechOverride('all') }} disabled={busy}>全员</button>
+            {members.map(m => <button key={m.id} type="button" aria-label={`@${m.name}`} aria-pressed={selected === m.id} onClick={() => { triggerHaptic('tick'); setSpeechOverride('all'); setTarget(m.id === selected ? '' : m.id); input.current.focus() }} disabled={busy}><Portrait c={m}/><span className="target-name"><span>@</span>{m.name}</span></button>)}
           </div>)}
         <Composer key={thread.id} {...{ scroller, follow, immersive }} restoredDraft={restoredDraft && (!restoredDraft.sceneKey || restoredDraft.sceneKey === sceneKey) ? restoredDraft : null} onRestoredDraftConsumed={consumeRestoredDraft} savingPaused={savingPaused || Boolean(pendingSave)} clearTarget={() => setTarget('')} hasModel={models.some(m => m.purpose === 'text')} openTools={world ? null : () => show({ kind: 'tools' })} openFormatHelp={openFormatHelp} {...{ input, send, stream, replySlot, suggestions, c, selected, smart, live, busy, invalidGroup, settings, currentModel, drafts }} threadId={thread.id}/>
       </div>
@@ -1594,24 +1623,28 @@ export function Conversation({
       onSwitchScene={sid => onSwitchScene?.(sid)} settings={settings} close={() => show(null)}/>}
 
     {info && <button type="button" className="backdrop info-toggle" aria-label="收起侧边面板" onClick={() => setInfo(false)}/>}
+    <span className="bio-drag-backdrop" aria-hidden="true"/>
     {!world && <section ref={drawer} role={info ? 'dialog' : undefined} aria-label="世界与上帝面板" aria-modal={info || undefined}
       className={`bio ${info ? 'show' : ''} ${isUnified && drawerTab === 'god' ? 'god-mode' : ''}`} style={style}>
       <IconBtn className="info-toggle" label="关闭面板" onClick={() => setInfo(false)}><X size={19}/></IconBtn>
       {isUnified ? <>
         <div className="bio-tabs" role="tablist">
-          <button type="button" role="tab" aria-selected={drawerTab === 'info'} onClick={() => setDrawerTab('info')}><Earth size={14}/>世界与人物</button>
-          <button type="button" role="tab" aria-selected={drawerTab === 'god'} onClick={() => setDrawerTab('god')}><Sparkles size={14}/>上帝旁聊</button>
+          <button type="button" role="tab" aria-selected={drawerTab === 'info'} onClick={() => { triggerHaptic('tick'); setDrawerTab('info') }}><Earth size={14}/>世界与人物</button>
+          <button type="button" role="tab" aria-selected={drawerTab === 'god'} onClick={() => { triggerHaptic('tick'); setGodMounted(true); setDrawerTab('god') }}><Sparkles size={14}/>上帝旁聊</button>
         </div>
-        {drawerTab === 'god' ? <DirectorPanel
+        {(godMounted || drawerTab === 'god') && <DirectorPanel
           world={worldData}
           scene={activeScene}
           currentModel={currentModel}
           openSettings={settings}
           onWorldUpdated={w => onWorldUpdated?.(w)}
-          onRegenerateLast={retryLast}
+          onRegenerateLast={() => { setInfo(false); retryLast() }}
           canRegenerate={!busy && canRetry && last?.role === 'assistant'}
           disabled={busy || savingPaused || Boolean(pendingSave)}
-        /> : <div className="bio-world-body">
+          hidden={drawerTab !== 'god'}
+          onBusyChange={setGodBusy}
+        />}
+        <div className="bio-world-body" hidden={drawerTab !== 'info'}>
           <div className="bio-world-head">
             <h2>{worldData.name}</h2>
             <small>{worldData.genre} · {worldData.clock?.label}</small>
@@ -1624,7 +1657,7 @@ export function Conversation({
 
           <div className="bio-section-head">
             <h3>世界人物志 · {worldData.characters.length}</h3>
-            {!worldData.previewOnly && <button type="button" className="text-btn" onClick={() => show({ kind: 'worldStudio', tab: 'cast' })}>管理</button>}
+            {!worldData.previewOnly && <button type="button" className="text-btn" onClick={() => { setInfo(false); show({ kind: 'worldStudio', tab: 'cast' }) }}>管理</button>}
           </div>
           <div className="bio-cast-list">
             {worldData.characters.map(ch => {
@@ -1635,7 +1668,7 @@ export function Conversation({
                   <b>{ch.name}{ch.kind === 'npc' && <em className="npc-tag">NPC</em>}</b>
                   <small>{ch.activity || ch.subtitle || (present ? '当前在场' : '未在当前场景')}</small>
                 </span>
-                {!worldData.previewOnly && <button type="button" className="presence-btn" disabled={busy} onClick={() => quickTogglePresence(ch)}>
+                {!worldData.previewOnly && <button type="button" className="presence-btn" disabled={busy || godBusy} onClick={() => quickTogglePresence(ch)}>
                   {present ? '离场' : '拉入'}
                 </button>}
               </div>
@@ -1645,27 +1678,27 @@ export function Conversation({
           {worldData.scenes.length > 0 && <>
             <div className="bio-section-head">
               <h3>场景切换 · {worldData.scenes.length}</h3>
-              {!worldData.previewOnly && <button type="button" className="text-btn" onClick={() => show({ kind: 'worldStudio', tab: 'scenes' })}>+ 场景</button>}
+              {!worldData.previewOnly && <button type="button" className="text-btn" onClick={() => { setInfo(false); show({ kind: 'worldStudio', tab: 'scenes' }) }}>+ 场景</button>}
             </div>
             <div className="bio-scene-list">
-              {worldData.scenes.map(s => <button key={s.id} type="button" disabled={busy} className={`bio-scene-btn ${s.id === activeScene.id ? 'active' : ''}`}
-                onClick={() => onSwitchScene?.(s.id)}>
+              {worldData.scenes.map(s => <button key={s.id} type="button" disabled={busy || godBusy} className={`bio-scene-btn ${s.id === activeScene.id ? 'active' : ''}`}
+                onClick={() => { setInfo(false); onSwitchScene?.(s.id) }}>
                 <MapPin size={14}/><span>{s.title}</span><small>{s.presentIds.length}人</small>
               </button>)}
             </div>
           </>}
 
           {!worldData.previewOnly && <div className="bio-quick-actions">
-            <button type="button" onClick={() => show({ kind: 'worldStudio', tab: 'memories' })}><Brain size={16}/>记忆库 ({worldData.memories.length})</button>
-            <button type="button" onClick={() => show({ kind: 'worldStudio', tab: 'relations' })}><UsersRound size={16}/>关系网 ({worldData.relations.length})</button>
-            <button type="button" onClick={() => show({ kind: 'config' })}><SlidersHorizontal size={16}/>人物与场景配置</button>
-            <button type="button" onClick={() => show({ kind: 'clock' })}><Clock3 size={16}/>调整世界时间</button>
-            {!group && <button type="button" onClick={startFresh}><MessageCirclePlus size={16}/>和{c.name}新开世界</button>}
+            <button type="button" onClick={() => { setInfo(false); show({ kind: 'worldStudio', tab: 'memories' }) }}><Brain size={16}/>记忆库 ({worldData.memories.length})</button>
+            <button type="button" onClick={() => { setInfo(false); show({ kind: 'worldStudio', tab: 'relations' }) }}><UsersRound size={16}/>关系网 ({worldData.relations.length})</button>
+            <button type="button" onClick={() => { setInfo(false); show({ kind: 'config' }) }}><SlidersHorizontal size={16}/>人物与场景配置</button>
+            <button type="button" onClick={() => { setInfo(false); show({ kind: 'clock' }) }}><Clock3 size={16}/>调整世界时间</button>
+            {!group && <button type="button" onClick={() => { setInfo(false); startFresh() }}><MessageCirclePlus size={16}/>和{c.name}新开世界</button>}
             {onDeleteWorld && <button type="button" className="danger-row" onClick={() => {
-              if (window.confirm(`确定永久删除世界「${worldData.name}」吗？无法撤销。`)) onDeleteWorld(worldData.id)
+              if (window.confirm(`确定永久删除世界「${worldData.name}」吗？无法撤销。`)) { setInfo(false); onDeleteWorld(worldData.id) }
             }}><Trash2 size={16}/>删除此世界</button>}
           </div>}
-        </div>}
+        </div>
       </> : <>
         {group ? <>
           <h2>{c.name}</h2><p>{group.scene || '自由聊天'}</p>

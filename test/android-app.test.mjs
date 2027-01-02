@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createEchoServer } from '../server.mjs'
 import { setOwnerPassword } from '../auth.mjs'
-import { getAndroidVersion, isAndroidApp, textToBase64 } from '../src/native-bridge.js'
+import { getAndroidVersion, isAndroidApp, textToBase64, triggerHaptic } from '../src/native-bridge.js'
 
 const assets = fileURLToPath(new URL('../public/', import.meta.url))
 
@@ -125,11 +125,15 @@ test('native-bridge helpers handle browser fallback, UTF-8 base64 encoding, and 
     if (prevWindow === undefined) delete globalThis.window
     else globalThis.window = prevWindow
   })
+  const haptics = []
   globalThis.window = {
     AndroidBridge: {
       getAppVersion: () => JSON.stringify({ versionCode: 105, versionName: '1.5.0' }),
+      haptic: kind => haptics.push(kind),
     },
   }
   assert.equal(isAndroidApp(), true)
   assert.deepEqual(getAndroidVersion(), { versionCode: 105, versionName: '1.5.0' })
+  assert.equal(triggerHaptic('send'), true)
+  assert.deepEqual(haptics, ['send'])
 })

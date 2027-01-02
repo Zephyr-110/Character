@@ -10,14 +10,15 @@
 body,h1,h2,h3,p { margin:0 }
 html,body { overflow-x:clip; overscroll-behavior-x:none }
 button,input,textarea,select { color:inherit; font:inherit }
-button { display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:0; border:0; background:none; cursor:pointer; transition:background-color .16s,color .16s,transform .19s var(--ease-out),scale .22s var(--bounce),border-color .16s,box-shadow .18s,opacity .14s; touch-action:manipulation; -webkit-tap-highlight-color:transparent }
+button { display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:0; border:0; background:none; cursor:pointer; transition:background-color .16s,color .16s,transform .19s var(--ease-out),scale .24s cubic-bezier(.22,1.28,.36,1),border-color .16s,box-shadow .18s,opacity .14s; touch-action:manipulation; -webkit-tap-highlight-color:transparent }
 button:focus-visible,label.upload:focus-within { outline:2px solid var(--mint); outline-offset:2px }
 button:disabled { opacity:.45; cursor:default }
 /* Immediate down state even for short taps. Scale independently of hover
-   transforms and let the release ease back, never delaying the action. */
-button:enabled:is(:active,[data-pressed]):not(.backdrop,.card-main) { scale:var(--press,.955); opacity:.78; transition-duration:0s }
+   transforms and let the release spring back without jarring opacity flashes. */
+button:enabled:is(:active,[data-pressed]):not(.backdrop,.card-main) { scale:var(--press,.955); opacity:.86; transition:scale 45ms cubic-bezier(.2,0,0,1),opacity 45ms ease-out }
 .icon-btn,.send,.bottom-nav button { --press:.89 }
-.scenario-card,.thread button:first-child,.side-person { --press:.98 }
+.god-head-btn,.clock-pill,.scene-pill-btn,.filters button,.preset-chips button,.targets button { --press:.94 }
+.scenario-card,.thread button:first-child,.side-person,.islander,.huideng-banner { --press:.978 }
 input,textarea,select { min-width:0; outline:0 }
 input,textarea { caret-color:var(--mint) }
 :is(.browse,.messages,.side-scroll,.bio,dialog,.member-options) { overscroll-behavior-y:contain }

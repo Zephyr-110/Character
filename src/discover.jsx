@@ -11,6 +11,7 @@ import { SceneryLayer } from './scenery.jsx'
 import { scenarios } from './scenarios'
 import { chatProfile, preview } from './storage'
 import { plainMessageText, previewMessageText, speechMessageText } from './message-format.js'
+import { triggerHaptic } from './native-bridge.js'
 
 const categoryIcons = { '全部':LayoutGrid, '新面孔':Sparkles, '日常陪伴':Coffee, '奇幻冒险':Orbit, '心动剧情':Heart, '悬疑推理':Search, '游戏搭子':Gamepad2 }
 function Category({value}) {
@@ -53,6 +54,7 @@ export function IconBtn({ label, children, className = '', ...props }) {
 export function HeartBtn({ c, favorites, favorite }) {
   const active = favorites.includes(c.id)
   function toggle(e) {
+    triggerHaptic(active ? 'tick' : 'medium')
     if (!active && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
       e.currentTarget.querySelector('svg').animate(
         [{ transform:'scale(.82)' }, { transform:'scale(1.24)', offset:.42 }, { transform:'scale(1)' }],
@@ -104,7 +106,7 @@ export function MobileNav({ page, go }) {
   return <nav className="bottom-nav" aria-label="底部导航" style={{ '--tab':tabIndexOf(page), '--tabs':Object.keys(pages).length }}>
     <span className="nav-indicator" aria-hidden="true"/>
     {Object.entries(pages).map(([id, { short, label, icon: Icon }]) =>
-      <button key={id} aria-current={page === id ? 'page' : undefined} aria-label={label} onClick={() => go(id)}>
+      <button key={id} aria-current={page === id ? 'page' : undefined} aria-label={label} onClick={() => { if (page !== id) triggerHaptic('tick'); go(id) }}>
         <Icon size={20}/>{short}
       </button>)}
   </nav>

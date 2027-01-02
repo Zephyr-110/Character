@@ -79,6 +79,48 @@ export function installUpdate(url) {
   return false
 }
 
+const WEB_HAPTIC_PATTERNS = {
+  tap: 6,
+  light: 6,
+  tick: 6,
+  select: 8,
+  medium: 12,
+  send: 12,
+  impact: 12,
+  long: 18,
+  menu: 16,
+  success: [8, 28, 12],
+  confirm: [8, 28, 12],
+  warning: [14, 24, 14],
+  error: [14, 24, 14],
+  reject: [14, 24, 14],
+}
+
+let lastHapticAt = 0
+
+export function triggerHaptic(kind = 'tap') {
+  if (typeof window === 'undefined') return false
+  const now = Date.now()
+  if (now - lastHapticAt < 25) return false
+  lastHapticAt = now
+
+  const normalized = String(kind || 'tap').toLowerCase()
+  if (isAndroidApp() && typeof window.AndroidBridge.haptic === 'function') {
+    try {
+      window.AndroidBridge.haptic(normalized)
+      return true
+    } catch { /* fall through */ }
+  }
+  try {
+    const isCoarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    if (isCoarse && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(WEB_HAPTIC_PATTERNS[normalized] ?? 6)
+      return true
+    }
+  } catch { /* ignore unsupported browsers */ }
+  return false
+}
+
 export async function fetchAndroidLatest() {
   try {
     const res = await fetch('/api/app/android/latest', { cache: 'no-store' })

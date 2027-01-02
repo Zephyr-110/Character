@@ -29,6 +29,8 @@ export function DirectorPanel({
   onRegenerateLast,
   canRegenerate,
   disabled,
+  hidden = false,
+  onBusyChange,
 }) {
   const [input, setInput] = useState('')
   const [discussOnly, setDiscussOnly] = useState(false)
@@ -42,8 +44,12 @@ export function DirectorPanel({
 
   useEffect(() => () => ctlRef.current?.abort(), [])
   useEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
-  }, [history.length, lastFeedback, busy])
+    onBusyChange?.(busy)
+    return () => { if (busy) onBusyChange?.(false) }
+  }, [busy, onBusyChange])
+  useEffect(() => {
+    if (!hidden && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
+  }, [history.length, lastFeedback, busy, hidden])
 
   async function send(text = input) {
     const trimmed = text.trim()
@@ -119,7 +125,7 @@ export function DirectorPanel({
     } finally { setBusy(false) }
   }
 
-  return <div className="director-panel">
+  return <div className="director-panel" hidden={hidden}>
     <div className="director-head">
       <div className="director-badge"><Sparkles size={14}/>仅管理当前世界 · 对普通角色不可见</div>
       {history.length > 0 && <button type="button" className="text-btn" disabled={busy} onClick={clearHistory} title="清空旁聊"><Trash2 size={14}/>清空</button>}

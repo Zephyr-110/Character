@@ -138,12 +138,13 @@
   background:linear-gradient(140deg,rgba(40,46,74,.62),rgba(20,24,42,.66));
   border:1px solid rgba(214,224,255,.15);
   box-shadow:0 12px 28px -18px rgba(4,7,20,.78),inset 0 1px 0 rgba(255,255,255,.09);
-  transition:transform .18s var(--ease-out),border-color .18s ease;
+  transition:transform .22s var(--bounce),border-color .18s ease,box-shadow .22s ease;
 }
-.world-card:hover { border-color:rgba(144,241,206,.38); transform:translateY(-2px) }
+.world-card:hover { border-color:rgba(144,241,206,.38); transform:translateY(-2px); box-shadow:0 16px 34px -18px rgba(4,7,24,.85),inset 0 1px 0 rgba(255,255,255,.14) }
+.world-card:has(.world-card-main:is(:active,[data-pressed])) { transform:scale(.978); transition-duration:55ms }
 .world-card-main {
   flex:1; min-width:0; display:flex; flex-direction:column; gap:10px; padding:18px 46px 16px 18px;
-  text-align:left; align-items:stretch;
+  text-align:left; align-items:stretch; --press:1;
 }
 .world-card-head { display:flex; align-items:center; gap:13px; min-width:0 }
 .world-card-avatar { width:50px; height:50px; border-radius:14px; flex:none; --size:50px }
@@ -195,6 +196,7 @@
 .bio-tabs button { height:34px; border-radius:9px; font-size:13px; gap:6px; color:#aeb4c4 }
 .bio-tabs button[aria-selected=true] { background:#2d313c; color:#fff; font-weight:600 }
 .bio-world-body { flex:1; overflow:auto; display:flex; flex-direction:column; gap:10px }
+.bio-world-body[hidden],.director-panel[hidden] { display:none !important }
 .bio-world-head h2 { margin:0 0 4px; font-size:18px }
 .bio-world-head small { font-size:12px; color:#9da4b8 }
 .bio-premise { font-size:13px !important; line-height:1.6 !important; margin:0 !important; color:#b8bece !important }
@@ -305,11 +307,51 @@
   font-size:12.5px; line-height:1.6; color:#d7dcee; white-space:pre-wrap; max-height:180px; overflow:auto;
 }
 
+.bio-drag-backdrop,.edge-back-pill { display:none }
+
 @media(max-width:1080px) {
-  .bio.god-mode { width:min(360px,92vw) }
-  .bio.show { display:flex !important; flex-direction:column }
+  .bio:not(.show),
+  .bio.god-mode:not(.show) { display:none }
+  .room.dragging-bio .bio,
+  .room.dragging-bio .bio.god-mode {
+    display:flex; flex-direction:column; position:fixed; inset:0 0 0 auto;
+    width:min(310px,85vw); z-index:5; animation:none; will-change:transform;
+    box-shadow:-18px 0 48px rgba(3,5,18,.65);
+  }
+  .room.dragging-bio .bio.god-mode { width:min(360px,92vw) }
+  .room.dragging-bio .bio .bio-tabs { margin-right:42px !important }
+  .bio.show,
+  .bio.show.god-mode { display:flex; flex-direction:column }
+  .bio.show.god-mode { width:min(360px,92vw) }
+  .room.bio-settled .bio.show,
+  .room.bio-settled .backdrop { animation:none }
+  .room.dragging-bio .backdrop { display:none }
+  .room.dragging-bio .bio-drag-backdrop {
+    display:block; position:fixed; inset:0; z-index:4; pointer-events:none;
+    background:#040508b8; opacity:var(--bio-drag-progress,0);
+  }
+  .room.dragging-bio.dragging-bio-snap .bio-drag-backdrop {
+    transition:opacity var(--bio-snap-ms,200ms) cubic-bezier(.22,1,.36,1);
+  }
+  .edge-back-pill {
+    display:grid; place-items:center; position:fixed; left:10px; top:50%; z-index:7;
+    width:38px; height:38px; border-radius:99px; pointer-events:none;
+    color:#d8deef; background:rgba(24,28,46,.88); border:1px solid rgba(255,255,255,.18);
+    box-shadow:0 8px 24px rgba(3,5,16,.55);
+    opacity:0; transform:translate3d(-24px,-50%,0) scale(.72);
+    transition:opacity .12s ease-out,background-color .16s,border-color .16s,color .16s;
+  }
+  .room.dragging-back .edge-back-pill {
+    opacity:var(--back-progress,0);
+    transform:translate3d(calc(-16px + var(--back-progress,0) * 20px),-50%,0) scale(calc(.78 + var(--back-progress,0) * .22));
+  }
+  .room.dragging-back-ready .edge-back-pill {
+    color:#0d2722; background:var(--mint); border-color:var(--mint);
+    box-shadow:0 0 20px rgba(138,244,211,.45);
+  }
   .bio>.info-toggle { top:14px; right:14px; z-index:2 }
   .bio.show .bio-tabs { margin-right:42px !important }
+  .room:not(:has(.bio.show)) .god-head-btn.active { background:rgba(167,139,250,.12); border-color:rgba(167,139,250,.28); color:#d8d0ff }
 }
 @media(max-width:780px) {
   .world-grid { grid-template-columns:1fr }

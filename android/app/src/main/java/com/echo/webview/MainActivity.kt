@@ -15,6 +15,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -490,6 +491,31 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun haptic(kind: String?) {
+            val constant = when (kind?.lowercase(Locale.ROOT)) {
+                "tap", "light", "tick", "select" -> HapticFeedbackConstants.CLOCK_TICK
+                "medium", "send", "impact" -> HapticFeedbackConstants.CONTEXT_CLICK
+                "long", "menu" -> HapticFeedbackConstants.LONG_PRESS
+                "success", "confirm" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.CONFIRM
+                } else {
+                    HapticFeedbackConstants.CONTEXT_CLICK
+                }
+                "warning", "error", "reject" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    HapticFeedbackConstants.REJECT
+                } else {
+                    HapticFeedbackConstants.LONG_PRESS
+                }
+                else -> HapticFeedbackConstants.CLOCK_TICK
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && isSameOrigin(webView.url, BuildConfig.ECHO_APP_URL)) {
+                    webView.performHapticFeedback(constant)
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun saveFile(filename: String?, mimeType: String?, base64Data: String?) {
             if (!isCurrentWebViewSameOrigin()) return
             if (base64Data.isNullOrBlank() || base64Data.length > 70 * 1024 * 1024) {
@@ -719,9 +745,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            if (downloaded <= 0L) {
+            if (downloaded <= 0L || (totalBytes > 0L && downloaded != totalBytes)) {
                 tempFile.delete()
-                showToast("下载的安装包为空，请重试。")
+                showToast(if (downloaded <= 0L) "下载的安装包为空，请重试。" else "安装包下载不完整，请检查网络后重试。")
                 return
             }
             if (finalFile.exists()) finalFile.delete()
