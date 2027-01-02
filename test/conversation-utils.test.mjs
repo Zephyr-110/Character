@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { computeVisibleWindow, highlightSegments, HISTORY_PAGE_SIZE } from '../src/conversation/conversation-utils.js'
+import { computeVisibleWindow, highlightSegments, HISTORY_PAGE_SIZE, speakerFor } from '../src/conversation/conversation-utils.js'
 import { createStreamPacer } from '../src/conversation/stream-pacer.js'
 import { parseMessage } from '../src/message-format.js'
+import { narrator } from '../src/story.js'
 
 test('computeVisibleWindow keeps short histories whole and windows long histories from the tail', () => {
   assert.deepEqual(computeVisibleWindow(0), { start: 0, hidden: 0 })
@@ -76,4 +77,19 @@ test('createStreamPacer smooths bursty chunks, preserves surrogate pairs, and fl
   assert.equal(pacer.shown, '星野澪🌙正在说话，晚安。')
   assert.ok(!punctFrames.includes('星野澪🌙正在说话'), 'should not pause right before comma')
   assert.ok(!punctFrames.includes('星野澪🌙正在说话，晚安'), 'should not pause right before period')
+})
+
+test('speakerFor resolves solo characters, templateIds, group members, and narrator', () => {
+  const solo = { id: 'char_abc', templateId: 'wenxian', name: '闻弦', image: '/portraits/wenxian.webp' }
+  assert.equal(speakerFor(solo, 'char_abc'), solo)
+  assert.equal(speakerFor(solo, 'wenxian'), solo)
+  assert.equal(speakerFor(solo, narrator.id), narrator)
+
+  const a = { id: 'char_1', templateId: 'mio', name: '星野澪' }
+  const b = { id: 'char_2', templateId: 'lu', name: '陆时川' }
+  const group = { id: 'scene_1', name: '群聊', members: [a, b] }
+  assert.equal(speakerFor(group, 'char_1'), a)
+  assert.equal(speakerFor(group, 'lu'), b)
+  assert.equal(speakerFor(group, narrator.id), narrator)
+  assert.equal(speakerFor(group, 'missing'), undefined)
 })

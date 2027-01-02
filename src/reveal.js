@@ -29,18 +29,14 @@ export function useScrollReveal(containerRef, key) {
 
     root.classList.add('reveal-ready')
     let cancelled = false
-    let raf1 = 0
-    let raf2 = 0
+    let raf = 0
     if (inViewItems.length) {
       inViewItems.forEach((el, i) => {
-        el.style.setProperty('--reveal-delay', `${Math.min(i * 38, 260)}ms`)
+        el.style.setProperty('--reveal-delay', `${Math.min(i * 22, 130)}ms`)
       })
-      raf1 = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => {
         if (cancelled) return
-        raf2 = requestAnimationFrame(() => {
-          if (cancelled) return
-          for (const el of inViewItems) el.classList.add('is-revealed')
-        })
+        for (const el of inViewItems) el.classList.add('is-revealed')
       })
     }
 
@@ -51,19 +47,18 @@ export function useScrollReveal(containerRef, key) {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue
           const el = entry.target
-          el.style.setProperty('--reveal-delay', `${Math.min(batch * 45, 225)}ms`)
+          el.style.setProperty('--reveal-delay', `${Math.min(batch * 24, 120)}ms`)
           batch++
           el.classList.add('is-revealed')
           observer.unobserve(el)
         }
-      }, { root, rootMargin: '24px 0px 36px 0px', threshold: 0.01 })
+      }, { root, rootMargin: '24px 0px 48px 0px', threshold: 0.01 })
       for (const el of pending) observer.observe(el)
     }
 
     return () => {
       cancelled = true
-      if (raf1) cancelAnimationFrame(raf1)
-      if (raf2) cancelAnimationFrame(raf2)
+      if (raf) cancelAnimationFrame(raf)
       observer?.disconnect()
     }
   }, [containerRef, key])

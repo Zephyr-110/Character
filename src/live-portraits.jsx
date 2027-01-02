@@ -93,6 +93,7 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
   const watchedRef = useRef(new Set()) // all mounted .live-media elements for zero-React offscreen pause
   const observerRef = useRef(null)
   const visObserverRef = useRef(null)
+  const preloadObserverRef = useRef(null)
   const timerRef = useRef(0)
   const [activeVideoIds, setActiveVideoIds] = useState(() => new Set())
   const [activeHeroIds, setActiveHeroIds] = useState(() => new Set())
@@ -188,11 +189,26 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
       : null
     visObserverRef.current = visIo
 
+    // Generous 750px (~2.5 rows) lookahead preloader: upgrades upcoming lazy <img>s to eager
+    // before they enter the viewport without saturating initial above-the-fold bandwidth.
+    const preloadIo = typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver(entries => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue
+            const imgs = entry.target.querySelectorAll('img[loading="lazy"]')
+            for (const img of imgs) img.loading = 'eager'
+            preloadIo.unobserve(entry.target)
+          }
+        }, { root: rootEl, rootMargin: '750px 0px', threshold: 0 })
+      : null
+    preloadObserverRef.current = preloadIo
+
     for (const slot of slotsRef.current.values()) {
       if (slot.el && io) io.observe(slot.el)
     }
     for (const el of watchedRef.current) {
       if (el && visIo) visIo.observe(el)
+      if (el && preloadIo) preloadIo.observe(el)
     }
 
     const onScroll = () => scheduleRecompute(140)
@@ -209,8 +225,10 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
       clearTimeout(timerRef.current)
       io?.disconnect()
       visIo?.disconnect()
+      preloadIo?.disconnect()
       observerRef.current = null
       visObserverRef.current = null
+      preloadObserverRef.current = null
       rootEl?.removeEventListener('scroll', onScroll)
       document.removeEventListener('visibilitychange', onVis)
       mq?.removeEventListener?.('change', onMq)
@@ -246,8 +264,10 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
     if (!el) return () => {}
     watchedRef.current.add(el)
     visObserverRef.current?.observe(el)
+    preloadObserverRef.current?.observe(el)
     return () => {
       visObserverRef.current?.unobserve(el)
+      preloadObserverRef.current?.unobserve(el)
       watchedRef.current.delete(el)
     }
   }, [])
@@ -342,11 +362,14 @@ export function LivePortraitMedia({
     const fgEl = fgRef.current
     bgReadyRef.current = Boolean(bgEl && bgEl.complete && bgEl.naturalWidth > 0)
     fgReadyRef.current = Boolean(fgEl && fgEl.complete && fgEl.naturalWidth > 0)
+    bgEl?.classList.toggle('is-ready', bgReadyRef.current)
     setLayersReady(bgReadyRef.current && fgReadyRef.current)
   }, [layer?.bg, layer?.fg, hasLayerAssets])
 
   const markBgLoaded = useCallback(() => {
     bgReadyRef.current = true
+    // Reveal background immediately on public networks (zero React re-render) while fg finishes decoding
+    bgRef.current?.classList.add('is-ready')
     if (fgReadyRef.current) setLayersReady(true)
   }, [])
 

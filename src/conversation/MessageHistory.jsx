@@ -52,7 +52,7 @@ export const MessageHistory = memo(function MessageHistory({
           fromStream={i === settledIndex}
           text={m.content}
           user={m.role === 'user'}
-          c={m.author ? speakerFor(c, m.author) : c}
+          c={m.author ? (speakerFor(c, m.author) || (!c?.members?.length ? c : undefined)) : c}
           speaker={m.speaker}
           voices={voices}
           showThoughts={showThoughts}

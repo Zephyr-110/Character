@@ -3,7 +3,12 @@ import { narrator } from '../story.js'
 export const HISTORY_PAGE_SIZE = 60
 
 export function speakerFor(c, id) {
-  return id === narrator.id ? narrator : c.members?.find(m => m.id === id)
+  if (id === narrator.id) return narrator
+  if (c?.members?.length) {
+    return c.members.find(m => m.id === id || m.templateId === id)
+  }
+  if (c && (!id || c.id === id || c.templateId === id)) return c
+  return undefined
 }
 
 export function computeVisibleWindow(total, visibleCount = HISTORY_PAGE_SIZE, hitIndex) {

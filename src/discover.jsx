@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, BookOpen, Eye, ChevronLeft, ChevronRight, Compass, Dices, Earth, Heart, Menu, MessageCircle,
   MessagesSquare, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sparkles, UsersRound, X,
   Pencil, Trash2, ArrowUpRight, Coffee, Gamepad2, Orbit, LayoutGrid, WandSparkles, UserRound, BadgeCheck, Clock3, RotateCw, MessageCircleMore } from 'lucide-react'
@@ -163,6 +163,22 @@ function Feature({ openChat, index, setIndex, data, modal, livePortraits, portra
   const driftRect = useRef(null)
   const driftRaf = useRef(0)
   const driftX = useRef(0)
+  // Pre-warm all 5 featured Hero portraits shortly after mount so switching slides (e.g. to Syl) never flashes blank.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      for (const item of featured) {
+        const layer = portraitLayers?.[item.id]
+        const urls = layer?.fg && layer?.bg ? [layer.bg, layer.fg] : [item.image]
+        for (const u of urls) {
+          if (!u) continue
+          const img = new Image()
+          img.decoding = 'async'
+          img.src = u
+        }
+      }
+    }, 320)
+    return () => clearTimeout(timer)
+  }, [portraitLayers])
   function drift(e) {
     if (activeHasLayers || e.buttons || e.pointerType !== 'mouse' || matchMedia('(prefers-reduced-motion:reduce)').matches) return
     const el = e.currentTarget
@@ -208,7 +224,7 @@ function Card({ c, openChat, favorites, favorite, edit, inspect, order, liveSrc,
   const line = c.quote || (speechMessageText(c.greeting) || previewMessageText(c.greeting)).split('\n')[0]
   return <article className="card" data-reveal="" style={{ '--order': Math.min(order, 7), ...breatheVars(c.id, order) }}>
     <button className="card-main" onClick={() => openChat(c)} aria-label={`与${c.name}聊天`}>
-      <LivePortraitMedia c={c} liveSrc={liveSrc} layer={layer} slotId={`card-${c.id}`} kind="card" className="card-media" loading={order < 10 ? 'eager' : 'lazy'}/>
+      <LivePortraitMedia c={c} liveSrc={liveSrc} layer={layer} slotId={`card-${c.id}`} kind="card" className="card-media" loading={order < 15 ? 'eager' : 'lazy'}/>
       <span className="card-info"><strong>{c.name}</strong><ArrowUpRight size={18}/><span>{c.subtitle}</span>
         {line && <span className="card-line">“{line}”</span>}
       </span>
@@ -223,7 +239,7 @@ const matches = (c, q) => [c.name, c.subtitle, plainMessageText(c.greeting), ...
 
 export function ScenarioCard({ script, startScenario, disabled, order = 0 }) {
   return <button className="scenario-card" data-reveal="" style={breatheVars(script.name, order)} aria-label={`开新局：${script.name}`} disabled={disabled} onClick={() => startScenario(script)}>
-    <span className="scenario-art">{script.cast.map(({ character }) => <Portrait key={character.id} c={character} loading="lazy"/>)}</span>
+    <span className="scenario-art">{script.cast.map(({ character }) => <Portrait key={character.id} c={character} loading={order < 6 ? 'eager' : 'lazy'}/>)}</span>
     <span className="scenario-title">{script.name}<small>{script.genre}</small></span>
     <span className="scenario-hook">{script.hook}</span>
     <span className="scenario-footer">{script.cast.map(m => m.character.name).join(' · ')}<b>开新局<ArrowUpRight size={15}/></b></span>

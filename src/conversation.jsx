@@ -1466,7 +1466,7 @@ export function Conversation({
           <div className="chat-title-stack">
             <b>{isUnified ? worldData.name : (thread.title || c.name)}</b>
             {isUnified && <button type="button" className="scene-pill-btn" disabled={busy} onClick={() => openPersistedStudio({ kind: 'worldStudio', tab: 'scenes' })} title="切换或新建场景">
-              <MapPin size={12}/>{activeScene.title}{presentChars.length > 1 ? ` · ${presentChars.length}人在场` : ''}
+              <MapPin size={12}/>{activeScene.title === worldData.name && presentChars.length <= 1 ? '当前场景' : activeScene.title}{presentChars.length > 1 ? ` · ${presentChars.length}人在场` : ''}
             </button>}
           </div>
         </div>
