@@ -306,9 +306,19 @@ test('server /api/portraits/live manifest and HTTP 206/416 video Range streaming
   })
   assert.equal(badRange.status, 416)
 
-  // 10. WebM content type works as well
+  // 10. WebM content type and static portrait / hashed asset Cache-Control headers
   const webmRes = await sendHttp(port, '/portraits/lu.webm', { headers: { cookie } })
   assert.equal(webmRes.status, 200)
   assert.equal(webmRes.headers['content-type'], 'video/webm')
   assert.deepEqual(webmRes.buffer, fakeWebm)
+
+  const fgRes = await sendHttp(port, '/portraits/tangli.fg.webp', { headers: { cookie } })
+  assert.equal(fgRes.status, 200)
+  assert.equal(fgRes.headers['content-type'], 'image/webp')
+  assert.equal(fgRes.headers['cache-control'], 'private, max-age=86400')
+
+  const apiCacheCheck = await sendHttp(port, '/api/portraits/live', { headers: { cookie } })
+  assert.equal(apiCacheCheck.headers['cache-control'], 'private, no-store')
+  const htmlCacheCheck = await sendHttp(port, '/', { headers: { cookie } })
+  assert.equal(htmlCacheCheck.headers['cache-control'], 'private, no-store')
 })

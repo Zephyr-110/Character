@@ -225,6 +225,13 @@ export function Conversation({
   const [godMounted, setGodMounted] = useState(false)
   const [godBusy, setGodBusy] = useState(false)
   const [target, setTarget] = useState(drafts.get(thread.id)?.target || '')
+  const [studio, show] = useState(null)
+  const [art, setArt] = useState([])
+  const [immersive, immerse] = useState(false)
+  const [notice, warn] = useState('')
+  const [speechOverride, setSpeechOverride] = useState('') // '' (follow scene) | 'smart' | 'all' | 'ensemble'
+  const [progress, step] = useState('')
+  const [restoredDraft, setRestoredDraft] = useState(null)
   const roomRef = useRef(null)
   const drawer = useDrawer(info, '(max-width:1080px)', () => setInfo(false))
   useBackOverlay(info, () => setInfo(false))
@@ -236,13 +243,6 @@ export function Conversation({
     canOpenDrawer: !world && !immersive,
     onBack: back,
   })
-  const [studio, show] = useState(null)
-  const [art, setArt] = useState([])
-  const [immersive, immerse] = useState(false)
-  const [notice, warn] = useState('')
-  const [speechOverride, setSpeechOverride] = useState('') // '' (follow scene) | 'smart' | 'all' | 'ensemble'
-  const [progress, step] = useState('')
-  const [restoredDraft, setRestoredDraft] = useState(null)
 
   const restoreDraftForScene = useCallback((targetSceneId, targetSceneKey, text) => {
     if (!text) return

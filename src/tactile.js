@@ -54,12 +54,14 @@ export function useTactileMotion(appRef) {
       dot.style.top = `${(e.clientY - rect.top).toFixed(1)}px`
       target.append(dot)
       const scale = Math.min(24, (Math.hypot(rect.width, rect.height) / 14) * 1.9)
+      const cleanup = () => { clearTimeout(fallbackTimer); dot.remove() }
+      const fallbackTimer = setTimeout(cleanup, 720)
       const anim = dot.animate(
         [{ transform: 'translate(-50%,-50%) scale(0)', opacity: 0.34 }, { transform: `translate(-50%,-50%) scale(${scale.toFixed(2)})`, opacity: 0 }],
         { duration: 580, easing: 'cubic-bezier(.22, 1, .36, 1)' },
       )
-      anim.onfinish = () => dot.remove()
-      anim.oncancel = () => dot.remove()
+      anim.onfinish = cleanup
+      anim.oncancel = cleanup
     }
 
     // 2. Subtle desktop cursor rim glow on cards & open modals

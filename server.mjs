@@ -471,7 +471,10 @@ export async function createEchoServer({
         return stream.pipe(res)
       }
       const bytes=await readFile(absolute)
-      res.writeHead(200,{'Content-Type':type,'Content-Length':bytes.length})
+      const headers = {'Content-Type':type,'Content-Length':bytes.length}
+      if (file.startsWith('/assets/')) headers['Cache-Control'] = 'private, max-age=31536000, immutable'
+      else if (file.startsWith('/portraits/')) headers['Cache-Control'] = 'private, max-age=86400'
+      res.writeHead(200, headers)
       res.end(head ? undefined : bytes)
     } catch (e) {
       if (e instanceof ChatError) return json(res,{error:e.message},e.status)

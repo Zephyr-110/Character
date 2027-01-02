@@ -195,55 +195,66 @@ export function mountDirectLivePortrait({ canvas, img, config, onFirstFrame }) {
   })
   if (!gl) return null
 
-  const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC)
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC)
-  if (!vs || !fs) {
-    if (vs) gl.deleteShader(vs)
-    if (fs) gl.deleteShader(fs)
-    return null
+  let prog = null
+  let buf = null
+  let uniforms = null
+
+  function initResources() {
+    const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC)
+    const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC)
+    if (!vs || !fs) {
+      if (vs) gl.deleteShader(vs)
+      if (fs) gl.deleteShader(fs)
+      return false
+    }
+
+    const nextProg = gl.createProgram()
+    gl.attachShader(nextProg, vs)
+    gl.attachShader(nextProg, fs)
+    gl.linkProgram(nextProg)
+    gl.deleteShader(vs)
+    gl.deleteShader(fs)
+    if (!gl.getProgramParameter(nextProg, gl.LINK_STATUS)) {
+      gl.deleteProgram(nextProg)
+      return false
+    }
+
+    const nextBuf = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, nextBuf)
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -1, -1, 1, -1, -1, 1,
+      -1, 1, 1, -1, 1, 1,
+    ]), gl.STATIC_DRAW)
+
+    const aPos = gl.getAttribLocation(nextProg, 'aPos')
+    gl.enableVertexAttribArray(aPos)
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
+    gl.useProgram(nextProg)
+
+    const u = name => gl.getUniformLocation(nextProg, name)
+    prog = nextProg
+    buf = nextBuf
+    uniforms = {
+      uTex: u('uTex'),
+      uCover: u('uCover'),
+      uAnchor: u('uAnchor'),
+      uSize: u('uSize'),
+      uPointer: u('uPointer'),
+      uTime: u('uTime'),
+      uPeriod: u('uPeriod'),
+      uPhase: u('uPhase'),
+      uSeed: u('uSeed'),
+      uStyle: u('uStyle'),
+      uAccent: u('uAccent'),
+      uSecondary: u('uSecondary'),
+      uShimmer: u('uShimmer'),
+      uMoteAlpha: u('uMoteAlpha'),
+    }
+    gl.uniform1i(uniforms.uTex, 0)
+    return true
   }
 
-  const prog = gl.createProgram()
-  gl.attachShader(prog, vs)
-  gl.attachShader(prog, fs)
-  gl.linkProgram(prog)
-  gl.deleteShader(vs)
-  gl.deleteShader(fs)
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    gl.deleteProgram(prog)
-    return null
-  }
-
-  const buf = gl.createBuffer()
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf)
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-    -1, -1, 1, -1, -1, 1,
-    -1, 1, 1, -1, 1, 1,
-  ]), gl.STATIC_DRAW)
-
-  const aPos = gl.getAttribLocation(prog, 'aPos')
-  gl.enableVertexAttribArray(aPos)
-  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
-  gl.useProgram(prog)
-
-  const u = name => gl.getUniformLocation(prog, name)
-  const uniforms = {
-    uTex: u('uTex'),
-    uCover: u('uCover'),
-    uAnchor: u('uAnchor'),
-    uSize: u('uSize'),
-    uPointer: u('uPointer'),
-    uTime: u('uTime'),
-    uPeriod: u('uPeriod'),
-    uPhase: u('uPhase'),
-    uSeed: u('uSeed'),
-    uStyle: u('uStyle'),
-    uAccent: u('uAccent'),
-    uSecondary: u('uSecondary'),
-    uShimmer: u('uShimmer'),
-    uMoteAlpha: u('uMoteAlpha'),
-  }
-  gl.uniform1i(uniforms.uTex, 0)
+  if (!initResources()) return null
 
   let curImg = img
   let curConfig = config
@@ -261,6 +272,8 @@ export function mountDirectLivePortrait({ canvas, img, config, onFirstFrame }) {
   let destroyed = false
   let contextLost = false
   let rafId = 0
+  let lastDrawAt = 0
+  let boostUntil = 0
   const startTime = performance.now()
 
   // Measure layout dimensions via offsetWidth/offsetHeight (completely immune to CSS scale transforms!)
@@ -315,42 +328,49 @@ export function mountDirectLivePortrait({ canvas, img, config, onFirstFrame }) {
 
   function drawFrame(now) {
     rafId = 0
-    if (destroyed || contextLost || document.hidden) return
+    if (destroyed || contextLost || document.hidden || !prog || !uniforms) return
 
-    if (!(cssW > 12 && cssH > 12)) syncSize()
-    if (cssW > 12 && cssH > 12 && ensureTexture()) {
-      ptrX += (targetPtrX - ptrX) * 0.12
-      ptrY += (targetPtrY - ptrY) * 0.12
+    const interval = now < boostUntil ? 15 : 32
+    if (!lastDrawAt || now - lastDrawAt >= interval) {
+      if (!(cssW > 12 && cssH > 12)) syncSize()
+      if (cssW > 12 && cssH > 12 && ensureTexture()) {
+        lastDrawAt = now
+        ptrX += (targetPtrX - ptrX) * 0.14
+        ptrY += (targetPtrY - ptrY) * 0.14
+        if (Math.abs(targetPtrX - ptrX) > 0.004 || Math.abs(targetPtrY - ptrY) > 0.004) {
+          boostUntil = Math.max(boostUntil, now + 180)
+        }
 
-      const elapsed = (now - startTime) * 0.001
-      const cfg = curConfig
-      const cover = computeCoverTransform(texW, texH, cssW, cssH, cfg.cropX, cfg.cropY)
+        const elapsed = (now - startTime) * 0.001
+        const cfg = curConfig
+        const cover = computeCoverTransform(texW, texH, cssW, cssH, cfg.cropX, cfg.cropY)
 
-      gl.useProgram(prog)
-      gl.activeTexture(gl.TEXTURE0)
-      gl.bindTexture(gl.TEXTURE_2D, tex)
-      gl.clearColor(0, 0, 0, 0)
-      gl.clear(gl.COLOR_BUFFER_BIT)
+        gl.useProgram(prog)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, tex)
+        gl.clearColor(0, 0, 0, 0)
+        gl.clear(gl.COLOR_BUFFER_BIT)
 
-      gl.uniform4f(uniforms.uCover, cover.offX, cover.offY, cover.visX, cover.visY)
-      gl.uniform2f(uniforms.uAnchor, cfg.anchorX, cfg.anchorY)
-      gl.uniform2f(uniforms.uSize, cssW, cssH)
-      gl.uniform2f(uniforms.uPointer, ptrX, ptrY)
-      gl.uniform1f(uniforms.uTime, elapsed)
-      gl.uniform1f(uniforms.uPeriod, cfg.period)
-      gl.uniform1f(uniforms.uPhase, cfg.phase)
-      gl.uniform1f(uniforms.uSeed, cfg.seed)
-      gl.uniform1f(uniforms.uStyle, cfg.mood.style)
-      gl.uniform3f(uniforms.uAccent, cfg.mood.accent[0], cfg.mood.accent[1], cfg.mood.accent[2])
-      gl.uniform3f(uniforms.uSecondary, cfg.mood.secondary[0], cfg.mood.secondary[1], cfg.mood.secondary[2])
-      gl.uniform1f(uniforms.uShimmer, cfg.mood.shimmer)
-      gl.uniform1f(uniforms.uMoteAlpha, cfg.mood.moteAlpha)
+        gl.uniform4f(uniforms.uCover, cover.offX, cover.offY, cover.visX, cover.visY)
+        gl.uniform2f(uniforms.uAnchor, cfg.anchorX, cfg.anchorY)
+        gl.uniform2f(uniforms.uSize, cssW, cssH)
+        gl.uniform2f(uniforms.uPointer, ptrX, ptrY)
+        gl.uniform1f(uniforms.uTime, elapsed)
+        gl.uniform1f(uniforms.uPeriod, cfg.period)
+        gl.uniform1f(uniforms.uPhase, cfg.phase)
+        gl.uniform1f(uniforms.uSeed, cfg.seed)
+        gl.uniform1f(uniforms.uStyle, cfg.mood.style)
+        gl.uniform3f(uniforms.uAccent, cfg.mood.accent[0], cfg.mood.accent[1], cfg.mood.accent[2])
+        gl.uniform3f(uniforms.uSecondary, cfg.mood.secondary[0], cfg.mood.secondary[1], cfg.mood.secondary[2])
+        gl.uniform1f(uniforms.uShimmer, cfg.mood.shimmer)
+        gl.uniform1f(uniforms.uMoteAlpha, cfg.mood.moteAlpha)
 
-      gl.drawArrays(gl.TRIANGLES, 0, 6)
+        gl.drawArrays(gl.TRIANGLES, 0, 6)
 
-      if (!painted) {
-        painted = true
-        onFirstFrame?.()
+        if (!painted) {
+          painted = true
+          onFirstFrame?.()
+        }
       }
     }
 
@@ -382,10 +402,15 @@ export function mountDirectLivePortrait({ canvas, img, config, onFirstFrame }) {
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0 }
   }
   const onRestored = () => {
+    if (destroyed) return
     contextLost = false
     tex = null
     texSrc = ''
-    kick()
+    lastDrawAt = 0
+    if (initResources()) {
+      gl.viewport(0, 0, canvas.width, canvas.height)
+      kick()
+    }
   }
 
   document.addEventListener('visibilitychange', onVis)
@@ -404,6 +429,7 @@ export function mountDirectLivePortrait({ canvas, img, config, onFirstFrame }) {
     setPointer(nx, ny) {
       targetPtrX = nx
       targetPtrY = ny
+      boostUntil = performance.now() + 650
       kick()
     },
     kick,
@@ -416,9 +442,13 @@ export function mountDirectLivePortrait({ canvas, img, config, onFirstFrame }) {
       canvas.removeEventListener('webglcontextrestored', onRestored)
       try {
         if (tex) gl.deleteTexture(tex)
-        gl.deleteBuffer(buf)
-        gl.deleteProgram(prog)
+        if (buf) gl.deleteBuffer(buf)
+        if (prog) gl.deleteProgram(prog)
       } catch { /* ignore */ }
+      tex = null
+      buf = null
+      prog = null
+      uniforms = null
     },
   }
 }

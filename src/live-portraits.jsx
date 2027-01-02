@@ -47,12 +47,19 @@ export function fetchLivePortraitMap() {
   if (typeof window === 'undefined') return Promise.resolve(EMPTY_MANIFEST)
   if (!cachedLivePromise) {
     cachedLivePromise = fetch('/api/portraits/live', { cache: 'no-store' })
-      .then(res => (res.ok ? res.json() : EMPTY_MANIFEST))
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        return res.json()
+      })
       .then(data => ({
         live: data && typeof data.live === 'object' ? data.live : {},
         layers: data && typeof data.layers === 'object' ? data.layers : {},
       }))
-      .catch(() => EMPTY_MANIFEST)
+      .catch(() => {
+        // Never permanently poison the cache on 401 or transient network failures
+        cachedLivePromise = null
+        return EMPTY_MANIFEST
+      })
   }
   return cachedLivePromise
 }
@@ -322,25 +329,31 @@ export function LivePortraitMedia({
       : Boolean(pool?.activeHeroIds.has(slotId))
   )
 
-  // Reset layer decode flags when character layer URLs change, and sync cached images immediately
+  // Reset layer decode flags when character layer URLs or mount state change, and sync cached images immediately
   useLayoutEffect(() => {
     setLayerFailed(false)
     setLayerSettled(false)
+    if (!hasLayerAssets) {
+      setBgLoaded(false)
+      setFgLoaded(false)
+      return
+    }
     const bgEl = bgRef.current
     const fgEl = fgRef.current
     setBgLoaded(Boolean(bgEl && bgEl.complete && bgEl.naturalWidth > 0))
     setFgLoaded(Boolean(fgEl && fgEl.complete && fgEl.naturalWidth > 0))
-  }, [layer?.bg, layer?.fg])
+  }, [layer?.bg, layer?.fg, hasLayerAssets])
 
-  // Unmount hidden base poster after 2.5D layers finish fading in to cut portrait GPU VRAM by ~33%
+  // Unmount hidden base poster on grid cards after 2.5D layers finish fading in (~33% less portrait VRAM).
+  // Keep Hero/Preview base poster mounted so carousel transitions never flash a blank frame.
   useEffect(() => {
-    if (!layersReady) {
+    if (!layersReady || isFeatured) {
       setLayerSettled(false)
       return
     }
     const timer = setTimeout(() => setLayerSettled(true), 460)
     return () => clearTimeout(timer)
-  }, [layersReady])
+  }, [layersReady, isFeatured])
 
   // Pause CSS animations on cards scrolled >240px outside the viewport (zero React re-renders)
   useEffect(() => {
@@ -459,12 +472,14 @@ export function LivePortraitMedia({
     return () => onPlayingChange?.(false)
   }, [isLive, onPlayingChange])
 
+  const hideBasePoster = layerSettled && layersReady && !isFeatured
+
   return <span
     ref={wrapRef}
     style={cssVars}
     className={`live-media ${isLive ? 'is-live' : ''} ${layersReady ? 'is-layered' : ''} ${shouldRunShader ? 'has-canvas' : ''} ${canvasReady && shouldRunShader ? 'is-canvas-live' : ''} ${className}`.trim()}
   >
-    {!layerSettled && <img
+    {!hideBasePoster && <img
       ref={imgRef}
       className="live-poster"
       style={{ ...style, objectPosition }}
