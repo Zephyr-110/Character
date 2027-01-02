@@ -387,17 +387,33 @@ export async function createEchoServer({
       }
       if (path==='/api/portraits/live' && (get || head)) {
         const live = {}
+        const fgSet = new Set()
+        const bgSet = new Set()
         try {
           const entries = await readdir(join(assets, 'portraits'))
           for (const name of entries) {
             const match = name.match(/^([a-z0-9_-]+)\.(mp4|webm)$/i)
-            if (!match) continue
-            const id = match[1].toLowerCase()
-            const ext = match[2].toLowerCase()
-            if (!live[id] || ext === 'mp4') live[id] = `/portraits/${name}`
+            if (match) {
+              const id = match[1].toLowerCase()
+              const ext = match[2].toLowerCase()
+              if (!live[id] || ext === 'mp4') live[id] = `/portraits/${name}`
+              continue
+            }
+            const layerMatch = name.match(/^([a-z0-9_-]+)\.(fg|bg)\.webp$/i)
+            if (layerMatch) {
+              const id = layerMatch[1].toLowerCase()
+              if (layerMatch[2].toLowerCase() === 'fg') fgSet.add(id)
+              else bgSet.add(id)
+            }
           }
         } catch { /* directory optional */ }
-        const bodyText = JSON.stringify({ live })
+        const layers = {}
+        for (const id of fgSet) {
+          if (bgSet.has(id)) {
+            layers[id] = { fg: `/portraits/${id}.fg.webp`, bg: `/portraits/${id}.bg.webp` }
+          }
+        }
+        const bodyText = JSON.stringify({ live, layers })
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Length': Buffer.byteLength(bodyText),

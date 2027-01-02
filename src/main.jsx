@@ -304,7 +304,9 @@ function App({ initialSnap, initialModels, user }) {
   }, [page, path])
 
   const currentModel = models.find(m => m.purpose === 'text' && m.id === data.provider)
-  const livePortraits = useLivePortraitMap()
+  const liveManifest = useLivePortraitMap()
+  const livePortraits = liveManifest.live
+  const portraitLayers = liveManifest.layers
   const livePaused = Boolean(dialog || reauthNeeded || androidUpdate || mobile)
 
   useTactileMotion(appRef)
@@ -686,7 +688,7 @@ function App({ initialSnap, initialModels, user }) {
         deleteWorld={handleDeleteWorld}
         {...{ visiting, go, goBack, modal, data, models, currentModel, drafts, toggle, collapsed }}
         saveReading={reading => savePrefs({ reading })}
-      /> : <Discover key={page} {...common} views={views} queryRef={queryRef} startScenario={startScenario} livePortraits={livePortraits} livePaused={livePaused}/>}
+      /> : <Discover key={page} {...common} views={views} queryRef={queryRef} startScenario={startScenario} livePortraits={livePortraits} portraitLayers={portraitLayers} livePaused={livePaused}/>}
       {!currentWorldId && !visiting && <MobileNav page={page} go={go}/>}
     </main>
 
@@ -706,7 +708,7 @@ function App({ initialSnap, initialModels, user }) {
       <button type="button" onClick={() => setToast('')}>知道了</button>
     </div>}
 
-    {dialog?.kind === 'preview' && <RolePreview c={dialog.c} origin={dialog.origin} liveSrc={livePortraits[dialog.c.id]} {...{ favorite, openChat, close }}
+    {dialog?.kind === 'preview' && <RolePreview c={dialog.c} origin={dialog.origin} liveSrc={livePortraits[dialog.c.id]} layer={portraitLayers[dialog.c.id]} {...{ favorite, openChat, close }}
       favorites={data.favorites}
       hasWorlds={data.worldSummaries.length > 0}
       onImportToWorld={c => modal({ kind: 'importRole', c })}

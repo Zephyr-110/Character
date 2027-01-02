@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   breatheVars,
   detectLiveCanvasCap,
@@ -40,27 +40,31 @@ function currentEnvShaderAllowed() {
   }) > 0
 }
 
+const EMPTY_MANIFEST = { live: {}, layers: {} }
 let cachedLivePromise = null
 
 export function fetchLivePortraitMap() {
-  if (typeof window === 'undefined') return Promise.resolve({})
+  if (typeof window === 'undefined') return Promise.resolve(EMPTY_MANIFEST)
   if (!cachedLivePromise) {
     cachedLivePromise = fetch('/api/portraits/live', { cache: 'no-store' })
-      .then(res => (res.ok ? res.json() : { live: {} }))
-      .then(data => (data && typeof data.live === 'object' ? data.live : {}))
-      .catch(() => ({}))
+      .then(res => (res.ok ? res.json() : EMPTY_MANIFEST))
+      .then(data => ({
+        live: data && typeof data.live === 'object' ? data.live : {},
+        layers: data && typeof data.layers === 'object' ? data.layers : {},
+      }))
+      .catch(() => EMPTY_MANIFEST)
   }
   return cachedLivePromise
 }
 
 export function useLivePortraitMap() {
-  const [map, setMap] = useState({})
+  const [manifest, setManifest] = useState(EMPTY_MANIFEST)
   useEffect(() => {
     let active = true
-    fetchLivePortraitMap().then(live => { if (active) setMap(live) })
+    fetchLivePortraitMap().then(next => { if (active) setManifest(next) })
     return () => { active = false }
   }, [])
-  return map
+  return manifest
 }
 
 const LivePoolContext = createContext(null)
@@ -73,9 +77,9 @@ function setsEqual(a, b) {
  * Lightweight viewport scheduler:
  * - Caps optional MP4/WebM hardware video decoders at 4 (2 on low-end).
  * - Tracks Hero visibility (with generous 160px preload margin) so Hero's single
- *   direct WebGL canvas pauses when scrolled far offscreen or when modals open.
- * - Character grid cards run natively on the browser GPU compositor thread (zero
- *   WebGL/JS overhead), so they breathe immediately without waiting on this pool.
+ *   direct WebGL canvas (when unsplit) pauses when scrolled far offscreen or behind modals.
+ * - Character grid cards and 2.5D split-layer portraits run natively on the browser GPU
+ *   compositor thread (zero WebGL/JS overhead), so they breathe immediately from frame 0.
  */
 export function LivePortraitPool({ containerRef, paused = false, children }) {
   const slotsRef = useRef(new Map()) // slotId -> { el, kind, hasVideo, visible, ratio, hovered }
@@ -215,17 +219,18 @@ export function LivePortraitPool({ containerRef, paused = false, children }) {
 }
 
 /**
- * Zero-flicker, 60fps living portrait renderer:
- * - Hero & RolePreview: Direct single-context WebGL shader (localized chest/shoulder
- *   breathing, face-safe head float, hair breeze, smooth non-blinking bokeh, pointer depth).
- * - Character Grid Cards (all 33 built-in + custom roles): 100% pure GPU compositor layers
- *   (organic torso-anchored chest breathing + mood rim-light breath + seamless drifting dust).
- *   Zero JS/WebGL/canvas readback overhead -> instant start, zero flicker, locked 60fps scroll.
- * - Optional MP4/WebM clip in portraits/<id>.mp4 seamlessly overrides either track.
+ * Multi-tier zero-flicker living portrait renderer:
+ * 1. Optional MP4/WebM clip (`portraits/<id>.mp4`) if provided -> hardware video crossfade.
+ * 2. Automatic 2.5D Split Layers (`portraits/<id>.fg.webp` + `.bg.webp`) if present ->
+ *    stationary crisp background + sandwiched midground backlight/dust BEHIND silhouette +
+ *    independent foreground character breathing & 2.5D hover/mouse parallax (100% pure GPU CSS!).
+ * 3. Hero & RolePreview fallback (when unsplit) -> direct zero-readback WebGL shader.
+ * 4. Card fallback (when unsplit, including all custom user roles) -> GPU-composited living layers.
  */
 export function LivePortraitMedia({
   c,
   liveSrc,
+  layer,
   slotId,
   kind = 'card',
   className = '',
@@ -237,12 +242,17 @@ export function LivePortraitMedia({
   const pool = useContext(LivePoolContext)
   const wrapRef = useRef(null)
   const imgRef = useRef(null)
+  const bgRef = useRef(null)
+  const fgRef = useRef(null)
   const canvasRef = useRef(null)
   const videoRef = useRef(null)
   const engineRef = useRef(null)
   const [videoReady, setVideoReady] = useState(false)
   const [videoFailed, setVideoFailed] = useState(false)
   const [canvasReady, setCanvasReady] = useState(false)
+  const [bgLoaded, setBgLoaded] = useState(false)
+  const [fgLoaded, setFgLoaded] = useState(false)
+  const [layerFailed, setLayerFailed] = useState(false)
   const [envState, setEnvState] = useState(() => ({
     video: currentEnvVideoCap() > 0 && (typeof document === 'undefined' || !document.hidden),
     shader: currentEnvShaderAllowed() && (typeof document === 'undefined' || !document.hidden),
@@ -258,8 +268,8 @@ export function LivePortraitMedia({
   )
 
   const cssVars = useMemo(
-    () => (isFeatured ? undefined : portraitCssVars(c, { positionStr: objectPosition })),
-    [isFeatured, c, objectPosition],
+    () => portraitCssVars(c, { positionStr: objectPosition }),
+    [c, objectPosition],
   )
 
   const shouldPlayVideo = Boolean(src) && (
@@ -268,11 +278,23 @@ export function LivePortraitMedia({
       : Boolean(pool?.activeVideoIds.has(slotId))
   )
 
-  const shouldRunShader = isFeatured && !shouldPlayVideo && (
+  const hasLayerAssets = Boolean(layer?.fg && layer?.bg) && !layerFailed && !shouldPlayVideo && activeOverride !== false
+  const layersReady = hasLayerAssets && bgLoaded && fgLoaded
+
+  const shouldRunShader = isFeatured && !shouldPlayVideo && !hasLayerAssets && (
     activeOverride !== undefined
       ? Boolean(activeOverride && envState.shader)
       : Boolean(pool?.activeHeroIds.has(slotId))
   )
+
+  // Reset layer decode flags when character layer URLs change, and sync cached images immediately
+  useLayoutEffect(() => {
+    setLayerFailed(false)
+    const bgEl = bgRef.current
+    const fgEl = fgRef.current
+    setBgLoaded(Boolean(bgEl && bgEl.complete && bgEl.naturalWidth > 0))
+    setFgLoaded(Boolean(fgEl && fgEl.complete && fgEl.naturalWidth > 0))
+  }, [layer?.bg, layer?.fg])
 
   // Listen to visibility/reduced-motion when running outside LivePortraitPool (e.g. RolePreview)
   useEffect(() => {
@@ -291,12 +313,12 @@ export function LivePortraitMedia({
     }
   }, [activeOverride])
 
-  // Only register slots that actually need pooling (Hero shader or portraits with MP4 video)
+  // Only register slots that actually need pooling (unsplit Hero shader or portraits with MP4 video)
   useEffect(() => {
     if (!pool || !wrapRef.current || activeOverride !== undefined) return
-    if (!isFeatured && !src) return
+    if ((!isFeatured || hasLayerAssets) && !src) return
     return pool.register(slotId, wrapRef.current, kind, Boolean(src))
-  }, [pool, slotId, kind, isFeatured, src, activeOverride])
+  }, [pool, slotId, kind, isFeatured, hasLayerAssets, src, activeOverride])
 
   // Optional MP4 playback lifecycle
   useEffect(() => {
@@ -311,7 +333,7 @@ export function LivePortraitMedia({
     }
   }, [shouldPlayVideo, src])
 
-  // Direct zero-readback WebGL lifecycle (Hero & RolePreview only)
+  // Direct zero-readback WebGL lifecycle (unsplit Hero & RolePreview only)
   useEffect(() => {
     if (!shouldRunShader) {
       setCanvasReady(false)
@@ -338,19 +360,22 @@ export function LivePortraitMedia({
     engineRef.current?.update({ img: imgRef.current, config: breathConfig })
   }, [breathConfig, c.image])
 
-  // Smooth desktop cursor parallax for Hero/Preview shader & hover video priority
+  // Smooth desktop cursor 2.5D parallax (for both split-layer 2.5D portraits and Hero WebGL)
   useEffect(() => {
-    if (!shouldRunShader && !src) return
+    if (!shouldRunShader && !hasLayerAssets && !src) return
     const wrap = wrapRef.current
     if (!wrap || typeof window === 'undefined') return
     const host = wrap.closest('.card, .hero, .preview-poster') || wrap
     const onMove = e => {
-      if (e.pointerType !== 'mouse' || !engineRef.current) return
+      if (e.pointerType !== 'mouse') return
       const rect = host.getBoundingClientRect()
-      if (rect.width > 0 && rect.height > 0) {
-        const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2
-        const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2
-        engineRef.current.setPointer(nx, ny)
+      if (!(rect.width > 0 && rect.height > 0)) return
+      const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2
+      const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2
+      if (engineRef.current) engineRef.current.setPointer(nx, ny)
+      if (hasLayerAssets && wrapRef.current) {
+        wrapRef.current.style.setProperty('--px', nx.toFixed(3))
+        wrapRef.current.style.setProperty('--py', ny.toFixed(3))
       }
     }
     const onEnter = e => {
@@ -360,6 +385,10 @@ export function LivePortraitMedia({
     const onLeave = () => {
       if (src && pool && activeOverride === undefined) pool.setHovered(slotId, false)
       engineRef.current?.setPointer(0, 0)
+      if (wrapRef.current) {
+        wrapRef.current.style.setProperty('--px', '0')
+        wrapRef.current.style.setProperty('--py', '0')
+      }
     }
     host.addEventListener('pointerenter', onEnter, { passive: true })
     host.addEventListener('pointermove', onMove, { passive: true })
@@ -369,9 +398,9 @@ export function LivePortraitMedia({
       host.removeEventListener('pointermove', onMove)
       host.removeEventListener('pointerleave', onLeave)
     }
-  }, [slotId, pool, activeOverride, shouldRunShader, src])
+  }, [slotId, pool, activeOverride, shouldRunShader, hasLayerAssets, src])
 
-  const isLive = (videoReady && shouldPlayVideo) || (canvasReady && shouldRunShader)
+  const isLive = (videoReady && shouldPlayVideo) || (canvasReady && shouldRunShader) || layersReady
 
   useEffect(() => {
     onPlayingChange?.(isLive)
@@ -381,7 +410,7 @@ export function LivePortraitMedia({
   return <span
     ref={wrapRef}
     style={cssVars}
-    className={`live-media ${isLive ? 'is-live' : ''} ${shouldRunShader ? 'has-canvas' : ''} ${canvasReady && shouldRunShader ? 'is-canvas-live' : ''} ${className}`.trim()}
+    className={`live-media ${isLive ? 'is-live' : ''} ${layersReady ? 'is-layered' : ''} ${shouldRunShader ? 'has-canvas' : ''} ${canvasReady && shouldRunShader ? 'is-canvas-live' : ''} ${className}`.trim()}
   >
     <img
       ref={imgRef}
@@ -393,10 +422,34 @@ export function LivePortraitMedia({
       draggable={false}
       onLoad={() => engineRef.current?.kick()}
     />
-    {!isFeatured && !shouldPlayVideo && <>
+    {hasLayerAssets && <img
+      ref={bgRef}
+      className="live-bg"
+      style={{ ...style, objectPosition }}
+      src={layer.bg}
+      loading={loading}
+      alt=""
+      draggable={false}
+      aria-hidden="true"
+      onLoad={() => setBgLoaded(true)}
+      onError={() => setLayerFailed(true)}
+    />}
+    {((!isFeatured || hasLayerAssets) && !shouldPlayVideo) && <>
       <span className="live-light" aria-hidden="true"/>
       <span className="live-dust" aria-hidden="true"/>
     </>}
+    {hasLayerAssets && <img
+      ref={fgRef}
+      className="live-fg"
+      style={{ ...style, objectPosition }}
+      src={layer.fg}
+      loading={loading}
+      alt=""
+      draggable={false}
+      aria-hidden="true"
+      onLoad={() => setFgLoaded(true)}
+      onError={() => setLayerFailed(true)}
+    />}
     {shouldRunShader && <canvas
       ref={canvasRef}
       className={`live-canvas ${canvasReady ? 'is-ready' : ''}`}

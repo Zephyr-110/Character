@@ -223,17 +223,21 @@ test('server /api/portraits/live manifest and HTTP 206/416 video Range streaming
   const cookie = (Array.isArray(setCookie) ? setCookie[0] : setCookie).split(';')[0]
   assert.ok(cookie)
 
-  // 3. Before any video clips exist, manifest returns empty map
+  // 3. Before any video clips or 2.5D split layers exist, manifest returns empty maps
   const emptyManifest = await sendHttp(port, '/api/portraits/live', { headers: { cookie } })
   assert.equal(emptyManifest.status, 200)
-  assert.deepEqual(emptyManifest.json(), { live: {} })
+  assert.deepEqual(emptyManifest.json(), { live: {}, layers: {} })
 
-  // 4. Hot-drop mio.mp4 + mio.webm + lu.webm -> manifest discovers them immediately (mp4 preferred over webm)
+  // 4. Hot-drop mio.mp4 + mio.webm + lu.webm + paired 2.5D fg/bg layers (and unpaired orphan ignored)
   const fakeMp4 = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ')
   const fakeWebm = Buffer.from('webm-loop-payload')
+  const fakeLayer = Buffer.from('fake-webp-layer')
   await writeFile(join(portraitsDir, 'mio.webm'), fakeWebm)
   await writeFile(join(portraitsDir, 'mio.mp4'), fakeMp4)
   await writeFile(join(portraitsDir, 'lu.webm'), fakeWebm)
+  await writeFile(join(portraitsDir, 'tangli.fg.webp'), fakeLayer)
+  await writeFile(join(portraitsDir, 'tangli.bg.webp'), fakeLayer)
+  await writeFile(join(portraitsDir, 'orphan.fg.webp'), fakeLayer)
 
   const liveManifest = await sendHttp(port, '/api/portraits/live', { headers: { cookie } })
   assert.equal(liveManifest.status, 200)
@@ -241,6 +245,12 @@ test('server /api/portraits/live manifest and HTTP 206/416 video Range streaming
     live: {
       mio: '/portraits/mio.mp4',
       lu: '/portraits/lu.webm',
+    },
+    layers: {
+      tangli: {
+        fg: '/portraits/tangli.fg.webp',
+        bg: '/portraits/tangli.bg.webp',
+      },
     },
   })
 

@@ -79,11 +79,41 @@ button:focus-visible { outline-offset:2px }
 .hero .hero-img { translate:var(--drift,0px) 0; scale:1.024; mask-image:linear-gradient(90deg,transparent,#000 18%); transition:translate .6s var(--ease-out) }
 .live-media { display:block; overflow:hidden; position:relative }
 .live-media.hero-img,.live-media.card-media,.live-media.preview-media { position:absolute }
-.live-media > .live-poster,.live-media > .live-canvas,.live-media > .live-video {
+.live-media > .live-poster,.live-media > .live-bg,.live-media > .live-fg,.live-media > .live-canvas,.live-media > .live-video {
   position:absolute; inset:0; width:100%; height:100%; z-index:auto; object-fit:cover; display:block;
 }
-.live-canvas,.live-video { opacity:0; pointer-events:none; transition:opacity .46s ease-out }
-.live-canvas.is-ready,.live-video.is-ready { opacity:1 }
+.live-canvas,.live-video,.live-bg,.live-fg { opacity:0; pointer-events:none; transition:opacity .42s ease-out }
+.live-canvas.is-ready,.live-video.is-ready,.live-media.is-layered > .live-bg,.live-media.is-layered > .live-fg { opacity:1 }
+.live-media.is-layered > .live-poster { animation:none }
+/* True 2.5D layered portraits: rock-solid background + midground backlit dust + independent foreground character breathing */
+.live-media.is-layered > .live-bg {
+  transform:scale(1.045);
+  translate:calc(var(--px,0) * -4.5px) calc(var(--py,0) * -2.8px);
+  transition:opacity .38s ease-out,translate .4s var(--ease-out),scale .42s var(--ease-out);
+}
+.live-media.is-layered > .live-light { opacity:.76 }
+.live-media.is-layered > .live-dust {
+  opacity:.64;
+  translate:calc(var(--px,0) * 3px) calc(var(--py,0) * 2px);
+  transition:translate .4s var(--ease-out);
+}
+.live-media.is-layered > .live-fg {
+  transform-origin:var(--origin-x,50%) 94%;
+  animation:fg-25d-breathe var(--breathe-dur,5.0s) ease-in-out var(--breathe-delay,0s) infinite;
+  translate:calc(var(--px,0) * 6.5px) calc(var(--py,0) * 3.8px);
+  filter:drop-shadow(0 6px 14px rgba(5,8,22,.36));
+  transition:opacity .38s ease-out,translate .34s var(--ease-out),scale .42s var(--ease-out);
+}
+.hero-img.is-layered > .live-bg { translate:calc(var(--px,0) * -6px) calc(var(--py,0) * -3.5px) }
+.hero-img.is-layered > .live-fg {
+  translate:calc(var(--px,0) * 10px) calc(var(--py,0) * 5px);
+  filter:drop-shadow(0 10px 24px rgba(5,8,24,.45));
+}
+@keyframes fg-25d-breathe {
+  0%,100% { transform:scale3d(1.004,1.000,1) translate3d(0,0,0) }
+  38%     { transform:scale3d(1.022,1.038,1) translate3d(0,-3px,0) }
+  50%     { transform:scale3d(1.020,1.034,1) translate3d(0,-2.4px,0) }
+}
 .poster:not([inert]) .hero-img:not(.is-live,.has-canvas) .live-poster,
 .preview-poster .preview-media:not(.is-live,.has-canvas) .live-poster {
   animation:hero-portrait-breathe 10s ease-in-out infinite alternate;
@@ -136,7 +166,7 @@ button:focus-visible { outline-offset:2px }
   from { transform:translate3d(0,0,0) }
   to   { transform:translate3d(0,-50%,0) }
 }
-.card-media.is-live > :is(.live-light,.live-dust) { display:none }
+.card-media.is-live:not(.is-layered) > :is(.live-light,.live-dust) { display:none }
 .poster:after { background:linear-gradient(92deg,var(--tint) 9%,var(--tint) 30%,transparent 68%),linear-gradient(0deg,#09071b8c,transparent 48%) }
 .poster:before {
   content:''; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
@@ -455,6 +485,9 @@ dialog[data-leaving]::backdrop { animation:dim-out .15s ease-out forwards }
   .chat-main:not(.novel) .message:not(.expanded,:hover,:focus-within) .read-actions { opacity:.3 }
   .suggestions button:hover { transform:translateY(-2px) }
   .card:has(.card-main:hover) .live-media,.card:has(.card-main:hover) > img { transition-duration:.44s }
+  .card-main:is(:hover,:focus-visible) .live-media.is-layered { transform:none }
+  .card-main:is(:hover,:focus-visible) .live-media.is-layered > .live-bg { scale:1.015 }
+  .card-main:is(:hover,:focus-visible) .live-media.is-layered > .live-fg { scale:1.05 }
 }
 @media(max-width:1240px) {
   .filters button { padding-inline:13px }
@@ -494,6 +527,7 @@ dialog[data-leaving]::backdrop { animation:dim-out .15s ease-out forwards }
   }
   /* Keep card glass lightweight on mobile without stacking nested blur layers. */
   .card .icon-btn,.hero-actions .icon-btn,.slides .icon-btn { backdrop-filter:none; background:#10112580 }
+  .live-media.is-layered > .live-fg { filter:none }
   .thread,.scenario-card { -webkit-backdrop-filter:blur(10px) saturate(125%); backdrop-filter:blur(10px) saturate(125%) }
   .scrolled :is(.topbar,.filter-strip,.group-switch)::before { backdrop-filter:none; background:#101429f7 }
   dialog::backdrop,.backdrop { backdrop-filter:none }

@@ -94,12 +94,12 @@ export function AndroidUpdateDialog({ update, localVersion, close }) {
   </Dialog>
 }
 
-export function RolePreview({ c, origin, liveSrc, returning, favorite, favorites, openChat, onImportToWorld, hasWorlds, close }) {
+export function RolePreview({ c, origin, liveSrc, layer, returning, favorite, favorites, openChat, onImportToWorld, hasWorlds, close }) {
   const liked = favorites.includes(c.id)
   return <Dialog title="角色预览" close={close} origin={origin}>
     <div className="role-preview">
       <div className="preview-poster" style={{ '--tint':c.tint || '#202b32' }}>
-        <LivePortraitMedia c={c} liveSrc={liveSrc} slotId={`preview-${c.id}`} kind="preview" activeOverride={true} className="preview-media"/>
+        <LivePortraitMedia c={c} liveSrc={liveSrc} layer={layer} slotId={`preview-${c.id}`} kind="preview" activeOverride={true} className="preview-media"/>
         <div><h2>{c.name}</h2><p>{c.subtitle}</p></div>
       </div>
       <div className="preview-tags">{c.tags.map(t => <span className="tag" key={t}>{t}</span>)}</div>

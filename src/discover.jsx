@@ -125,7 +125,7 @@ function previewRole(e, c, modal) {
   modal({ kind:'preview', c, origin:{ x:box.left + box.width / 2, y:box.top + box.height / 2 } })
 }
 
-function Poster({ index, offset, data, openChat, modal, livePortraits }) {
+function Poster({ index, offset, data, openChat, modal, livePortraits, portraitLayers }) {
   const c = featured[index]
   const continuing = data.threads.some(t => t.owner === c.id)
   return <div className={`poster hero-${c.id}`} style={{ '--tint':c.tint, left:`${offset * 100}%` }}
@@ -133,6 +133,7 @@ function Poster({ index, offset, data, openChat, modal, livePortraits }) {
     <LivePortraitMedia
       c={c}
       liveSrc={livePortraits?.[c.id]}
+      layer={portraitLayers?.[c.id]}
       slotId={`hero-${c.id}`}
       kind="hero"
       className="hero-img"
@@ -156,7 +157,7 @@ function Poster({ index, offset, data, openChat, modal, livePortraits }) {
   </div>
 }
 
-function Feature({ openChat, index, setIndex, data, modal, livePortraits }) {
+function Feature({ openChat, index, setIndex, data, modal, livePortraits, portraitLayers }) {
   const { track, slide, handlers } = useCarousel(index, featured.length, setIndex)
   function drift(e) {
     if (e.buttons || e.pointerType !== 'mouse' || matchMedia('(prefers-reduced-motion:reduce)').matches) return
@@ -172,7 +173,7 @@ function Feature({ openChat, index, setIndex, data, modal, livePortraits }) {
     <div className="poster-track" ref={track} onPointerMove={drift} aria-live="polite" aria-atomic="true">
       {[-1,0,1].map(offset => {
         const i = wrap(index + offset, featured.length)
-        return <Poster key={featured[i].id} index={i} {...{ offset, data, openChat, modal, livePortraits }}/>
+        return <Poster key={featured[i].id} index={i} {...{ offset, data, openChat, modal, livePortraits, portraitLayers }}/>
       })}
     </div>
     <div className="slides">
@@ -184,11 +185,11 @@ function Feature({ openChat, index, setIndex, data, modal, livePortraits }) {
   </section>
 }
 
-function Card({ c, openChat, favorites, favorite, edit, inspect, order, liveSrc }) {
+function Card({ c, openChat, favorites, favorite, edit, inspect, order, liveSrc, layer }) {
   const line = c.quote || (speechMessageText(c.greeting) || previewMessageText(c.greeting)).split('\n')[0]
   return <article className="card" data-reveal="" style={{ '--order': Math.min(order, 7), ...breatheVars(c.id, order) }}>
     <button className="card-main" onClick={() => openChat(c)} aria-label={`与${c.name}聊天`}>
-      <LivePortraitMedia c={c} liveSrc={liveSrc} slotId={`card-${c.id}`} kind="card" className="card-media" loading={order < 10 ? 'eager' : 'lazy'}/>
+      <LivePortraitMedia c={c} liveSrc={liveSrc} layer={layer} slotId={`card-${c.id}`} kind="card" className="card-media" loading={order < 10 ? 'eager' : 'lazy'}/>
       <span className="card-info"><strong>{c.name}</strong><ArrowUpRight size={18}/><span>{c.subtitle}</span>
         {line && <span className="card-line">“{line}”</span>}
       </span>
@@ -221,7 +222,7 @@ function ScenarioShelf({ items, startScenario, createGroup }) {
   </div>
 }
 
-export function Discover({ page, data, characters, go, modal, openChat, openThread, startScenario, favorite, toggle, collapsed, queryRef, views, livePortraits = {}, livePaused = false }) {
+export function Discover({ page, data, characters, go, modal, openChat, openThread, startScenario, favorite, toggle, collapsed, queryRef, views, livePortraits = {}, portraitLayers = {}, livePaused = false }) {
   const [saved] = useState(() => views.get(page) || {})
   const [query, setQuery] = useState(saved.query ?? '')
   const [tag, setTag] = useState(saved.tag ?? '全部')
@@ -313,7 +314,7 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
         page === 'mine' ? <button className="random" onClick={() => modal({ kind:'edit' })} aria-label="创建角色"><Plus size={19}/><span>创建角色</span></button> :
         <button className="random" disabled={!visible.length} onClick={() => openChat(visible[Math.floor(Math.random() * visible.length)])} title="从当前结果中随机遇见" aria-label="随机遇见"><Dices size={19}/><span>随机遇见</span></button>}
     </header>
-    {home && !q && <Feature {...{ openChat, index, setIndex, data, modal, livePortraits }}/>}
+    {home && !q && <Feature {...{ openChat, index, setIndex, data, modal, livePortraits, portraitLayers }}/>}
     {home && <>
       <div className="section-title" ref={section}><h2><Sparkles size={22}/>{q ? '搜索结果' : '为你推荐'}<small aria-live="polite">{visible.length} 位</small></h2>
         {!q && <div className="discover-tools">
@@ -355,7 +356,7 @@ export function Discover({ page, data, characters, go, modal, openChat, openThre
           <time><Clock3 size={14}/>{formatThreadTime(t.time)}</time>
         </button><IconBtn label={'重命名与'+c.name+'的对话'} onClick={()=>modal({kind:'rename',id:t.id})}><Pencil size={16}/></IconBtn>
         <IconBtn label={`删除与${c.name}的对话`} onClick={() => modal({ kind:'deleteThread', id:t.id })}><Trash2 size={17}/></IconBtn>
-      </div>)}</div> : <div className="grid" key={batch+':'+tag}>{visible.map((c,i) => <Card order={i} key={c.id} liveSrc={livePortraits[c.id]} {...{ c, favorite, openChat, favorites:data.favorites }}
+      </div>)}</div> : <div className="grid" key={batch+':'+tag}>{visible.map((c,i) => <Card order={i} key={c.id} liveSrc={livePortraits[c.id]} layer={portraitLayers[c.id]} {...{ c, favorite, openChat, favorites:data.favorites }}
         inspect={e => previewRole(e, c, modal)} edit={page === 'mine' && (() => modal({ kind: 'edit', c }))}/>)}</div>}
   </div></div></LivePortraitPool></div>
 }
